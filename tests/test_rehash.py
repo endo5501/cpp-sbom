@@ -229,12 +229,33 @@ class TestTagValueRehash:
         )
 
     def test_tag_value_qt_and_vendor_refs_unchanged(self, generated, artifact_dir):
+        # Qt の SHA1 は形式ごとに違う (.spdx / .spdx.json)。rehash は Qt SBOM を
+        # 入力に取らないので、再計算できない参照は既存タグバリューから保持する。
         before = tag_value_external_refs(generated / "app1-1.0.0.spdx")
         sign_all_binaries(artifact_dir)
         rehash_sboms(generated, artifact_dir)
         after = tag_value_external_refs(generated / "app1-1.0.0.spdx")
         assert after["DocumentRef-qtbase"] == before["DocumentRef-qtbase"]
         assert after["DocumentRef-vendorlib"] == before["DocumentRef-vendorlib"]
+
+    def test_tag_value_regenerated_when_absent(self, generated, artifact_dir):
+        # JSON だけを受け取った場合でもタグバリューを生成する (この場合のみ
+        # 非ローカル参照は JSON 版の SHA1 を引き継ぐ)
+        json_refs = external_refs_of(load_doc(generated, "app1-1.0.0.spdx.json"))
+        for f in generated.glob("*.spdx"):
+            f.unlink()
+
+        sign_all_binaries(artifact_dir)
+        rehash_sboms(generated, artifact_dir)
+
+        refs = tag_value_external_refs(generated / "app1-1.0.0.spdx")
+        assert refs["DocumentRef-corelib"][1] == sha1_of(
+            generated / "corelib-1.2.0.spdx"
+        )
+        assert (
+            refs["DocumentRef-qtbase"][1]
+            == json_refs["DocumentRef-qtbase"]["checksum"]["checksumValue"]
+        )
 
     def test_rehash_from_sbom_dir_only_covers_tag_value(
         self, generated, artifact_dir, tmp_path

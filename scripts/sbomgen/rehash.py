@@ -22,6 +22,11 @@
 JSON (.spdx.json) とタグバリュー (.spdx) の両形式を書き戻す。タグバリュー版は
 更新後の JSON から再生成し、ExternalDocumentRef は参照先の .spdx を指すよう
 差し替える (SHA1 連鎖が形式ごとに自己完結する — 生成器と同じ方針)。
+
+Qt など署名対象外ドキュメントの SHA1 も形式ごとに異なるが、rehash はそれらの
+ファイルを入力に取らないため再計算できない。代わりに既存のタグバリューファイル
+から読み取って保持する (署名で変わらない値なのでこれが正しい)。タグバリューが
+無い場合も生成はするが、その参照は JSON 版の SHA1 を引き継ぐ。
 """
 
 from __future__ import annotations
@@ -40,6 +45,24 @@ def _sha1_bytes(data: bytes) -> str:
 
 def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _tagvalue_ref_sha1(path: Path) -> dict[str, str]:
+    """既存タグバリューファイルの ExternalDocumentRef を {名前空間: SHA1} で返す。
+
+    行の形は "ExternalDocumentRef: DocumentRef-x <名前空間> SHA1: <hash>"。
+    """
+    if not path.is_file():
+        return {}
+    refs: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not line.startswith("ExternalDocumentRef:"):
+            continue
+        fields = line.split(":", 1)[1].split()
+        if len(fields) == 4:
+            _ref_id, namespace, _algorithm, sha1 = fields
+            refs[namespace] = sha1
+    return refs
 
 
 def _load_docs(sbom_dir: Path) -> list[tuple[Path, dict]]:
@@ -152,9 +175,16 @@ def rehash_sboms(
         ns_sha1[namespace] = _sha1_bytes(out_path.read_bytes())
         summary["written"].append(out_path)
 
-        tagvalue_path = out_dir / (path.name[: -len(".spdx.json")] + ".spdx")
+        # 再計算できない参照 (Qt 等) は入力側のタグバリューから保持し、
+        # ローカルドキュメントへの参照は再計算値で上書きする
+        tagvalue_name = path.name[: -len(".spdx.json")] + ".spdx"
+        overrides = {
+            **_tagvalue_ref_sha1(sbom_dir / tagvalue_name),
+            **ns_sha1_tagvalue,
+        }
+        tagvalue_path = out_dir / tagvalue_name
         tagvalue_path.write_text(
-            dumps_tag_value(retarget_external_refs(doc, ns_sha1_tagvalue)),
+            dumps_tag_value(retarget_external_refs(doc, overrides)),
             encoding="utf-8",
         )
         ns_sha1_tagvalue[namespace] = _sha1_bytes(tagvalue_path.read_bytes())

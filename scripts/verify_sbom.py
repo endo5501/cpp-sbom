@@ -148,23 +148,41 @@ class Verifier:
             load_tag_value_doc(p) for p in sorted(sbom_dir.glob("*.spdx"))
         ]
 
-        # 2) 単一形式しか存在しない外部ドキュメント — 両方の索引に入れる
-        shared: dict[str, Doc] = {}
+        # 2) Qt 同梱ドキュメント — 両形式が同梱されるので形式ごとに引き当てる
+        qt_json: dict[str, Doc] = {}
+        qt_tag_value: dict[str, Doc] = {}
         qt_dir = manifest.get("qt_sbom_dir")
         if qt_dir and Path(qt_dir).is_dir():
             for path in Path(qt_dir).glob("*.spdx"):
                 if path.name.endswith(".source.spdx"):
                     continue
                 doc = load_tag_value_doc(path)
-                if doc.namespace:
-                    shared[doc.namespace] = doc
-        for info in manifest.get("externals", {}).values():
-            doc = load_json_doc(Path(info["spdx_document"]))
-            shared[doc.namespace] = doc
+                if not doc.namespace:
+                    continue
+                qt_tag_value[doc.namespace] = doc
+                json_path = path.with_name(path.name + ".json")
+                json_doc = load_json_doc(json_path) if json_path.is_file() else None
+                if json_doc is not None and json_doc.namespace == doc.namespace:
+                    qt_json[doc.namespace] = json_doc
+                else:
+                    # JSON 版が無い/別ドキュメント — 生成器もタグバリューを参照する
+                    qt_json[doc.namespace] = doc
 
-        self.index_json = {**shared, **{d.namespace: d for d in self.generated_json}}
+        # 3) 受領ドキュメント (JSON のみ) — 両方の索引で同じものを使う
+        received = {
+            doc.namespace: doc
+            for doc in (
+                load_json_doc(Path(info["spdx_document"]))
+                for info in manifest.get("externals", {}).values()
+            )
+        }
+
+        self.index_json = {
+            **qt_json, **received, **{d.namespace: d for d in self.generated_json}
+        }
         self.index_tag_value = {
-            **shared,
+            **qt_tag_value,
+            **received,
             **{d.namespace: d for d in self.generated_tag_value},
         }
 

@@ -14,10 +14,10 @@
       構成リポジトリ/受領 SBOM を ExternalDocumentRef で束ね DEPENDS_ON を張る。
 
 ExternalDocumentRef の SHA1 は参照先ドキュメントファイルそのものに対して
-計算する。自リポジトリのドキュメントは 2 形式あるため SHA1 連鎖は形式ごとに
-自己完結させる (JSON 版は参照先の .spdx.json、タグバリュー版は参照先の
-.spdx を指す)。Qt はタグバリュー .spdx、受領分は .spdx.json しか存在しない
-ので両形式で同じ SHA1 になる。
+計算する。SHA1 連鎖は形式ごとに自己完結させる: JSON 版は参照先の .spdx.json、
+タグバリュー版は参照先の .spdx を指す。自リポジトリのドキュメントと Qt 同梱
+SBOM はどちらも両形式あるためこれが効く。受領 SBOM は .spdx.json しか
+存在しないので両形式で同じ SHA1 になる。
 リポジトリ間参照があるため、依存されるリポジトリから先に生成する。
 """
 
@@ -335,13 +335,14 @@ class _Generator:
         visited_static: set[str],
     ) -> None:
         """成果物パッケージ from_pkg_id の直接依存 link 1 件をドキュメントに反映"""
-        # 1) Qt モジュール
+        # 1) Qt モジュール (Qt も両形式を同梱するので形式ごとに参照先を揃える)
         qt_ref = self.qt_index.resolve(link)
         if qt_ref is not None:
             doc_ref = f"DocumentRef-{_sanitize_id(qt_ref.repo)}"
             doc.add_external_ref(
-                doc_ref, qt_ref.document_namespace, qt_ref.document_sha1
+                doc_ref, qt_ref.document_namespace, qt_ref.document_sha1_json
             )
+            self.tagvalue_sha1_by_ns[qt_ref.document_namespace] = qt_ref.document_sha1
             doc.add_relationship(
                 from_pkg_id, "DYNAMIC_LINK", f"{doc_ref}:{qt_ref.package_spdx_id}"
             )
