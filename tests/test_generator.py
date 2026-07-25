@@ -1,5 +1,10 @@
 """generate_sboms: CMake が出力したビルドマニフェスト (JSON) から
-リポジトリ単位 + 製品単位の SPDX 2.3 JSON ドキュメントを生成する。"""
+リポジトリ単位 + 製品単位の SPDX 2.3 ドキュメントを生成する。
+
+各ドキュメントは JSON (.spdx.json) とタグバリュー (.spdx) の両形式で
+出力される。ExternalDocumentRef の SHA1 連鎖は形式ごとに自己完結する
+(JSON 版は参照先の .spdx.json、タグバリュー版は参照先の .spdx を指す)。
+"""
 
 import json
 from pathlib import Path
@@ -442,6 +447,121 @@ class TestNamespaceStability:
         assert ns1 != ns2
 
 
+def tag_value_lines(path: Path) -> list[str]:
+    return [
+        ln for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()
+    ]
+
+
+def tag_value_external_refs(path: Path) -> dict[str, tuple[str, str]]:
+    """.spdx から {DocumentRef-x: (namespace, sha1)} を取り出す"""
+    refs = {}
+    for line in tag_value_lines(path):
+        if line.startswith("ExternalDocumentRef:"):
+            ref_id, namespace, _algo, sha1 = line.split(":", 1)[1].split()
+            refs[ref_id] = (namespace, sha1)
+    return refs
+
+
+class TestTagValueOutput:
+    def test_tag_value_document_written_alongside_json(self, generated):
+        names = {p.name for p in generated.glob("*.spdx")}
+        for expected in [
+            "corelib-1.2.0.spdx",
+            "gui1lib-2.0.1.spdx",
+            "gui2lib-2.1.0.spdx",
+            "app1-1.0.0.spdx",
+            "app2-2.0.0.spdx",
+            "service-0.9.0.spdx",
+            "product-app1-1.0.0.spdx",
+            "product-app2-1.0.0.spdx",
+            "product-service-1.0.0.spdx",
+        ]:
+            assert expected in names
+
+    def test_generate_sboms_returns_both_formats(self, manifest, tmp_path):
+        written = {p.name for p in generate_sboms(manifest, tmp_path / "out")}
+        assert "corelib-1.2.0.spdx.json" in written
+        assert "corelib-1.2.0.spdx" in written
+
+    def test_same_content_as_json_except_ref_checksums(self, generated):
+        # タグバリューは同じドキュメントの別表現 — namespace / Package / Relationship
+        # は JSON と一致する
+        json_doc = load_doc(generated, "app1-1.0.0.spdx.json")
+        lines = tag_value_lines(generated / "app1-1.0.0.spdx")
+        assert f"DocumentNamespace: {json_doc['documentNamespace']}" in lines
+        for pkg in json_doc["packages"]:
+            assert f"PackageName: {pkg['name']}" in lines
+            assert f"SPDXID: {pkg['SPDXID']}" in lines
+        for rel in json_doc["relationships"]:
+            assert (
+                f"Relationship: {rel['spdxElementId']} "
+                f"{rel['relationshipType']} {rel['relatedSpdxElement']}" in lines
+            )
+
+    def test_local_refs_point_at_tag_value_files(self, generated):
+        # 形式ごとに自己完結: .spdx 内の参照は参照先の .spdx の SHA1
+        refs = tag_value_external_refs(generated / "app1-1.0.0.spdx")
+        assert refs["DocumentRef-corelib"][1] == sha1_of(
+            generated / "corelib-1.2.0.spdx"
+        )
+        assert refs["DocumentRef-gui1lib"][1] == sha1_of(
+            generated / "gui1lib-2.0.1.spdx"
+        )
+        # JSON 側とは別値 (参照先ファイルが異なるため)
+        json_refs = external_refs_of(load_doc(generated, "app1-1.0.0.spdx.json"))
+        assert (
+            json_refs["DocumentRef-corelib"]["checksum"]["checksumValue"]
+            != refs["DocumentRef-corelib"][1]
+        )
+
+    def test_product_doc_refs_point_at_tag_value_files(self, generated):
+        refs = tag_value_external_refs(generated / "product-app1-1.0.0.spdx")
+        assert refs["DocumentRef-app1"][1] == sha1_of(generated / "app1-1.0.0.spdx")
+        assert refs["DocumentRef-corelib"][1] == sha1_of(
+            generated / "corelib-1.2.0.spdx"
+        )
+
+    def test_qt_and_vendor_refs_identical_in_both_formats(
+        self, generated, qt_sbom_dir, vendor_sbom_file
+    ):
+        # Qt / 受領 SBOM は 1 形式しか存在しない → 両形式で同じ SHA1
+        refs = tag_value_external_refs(generated / "app1-1.0.0.spdx")
+        assert refs["DocumentRef-qtbase"][1] == sha1_of(
+            qt_sbom_dir / "qtbase-6.11.1.spdx"
+        )
+        assert refs["DocumentRef-vendorlib"][1] == sha1_of(vendor_sbom_file)
+
+    def test_custom_license_embedded_in_tag_value(self, generated):
+        text = (generated / "corelib-1.2.0.spdx").read_text(encoding="utf-8")
+        assert "LicenseID: LicenseRef-MyCompany-Proprietary" in text
+        assert "Proprietary software of Example Corp." in text
+
+
+class TestVerifyCoversBothFormats:
+    """verify_sbom.py は JSON / タグバリューの両方の SHA1 連鎖を検査する"""
+
+    def verifier(self, manifest, generated):
+        import sys
+
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+        from verify_sbom import Verifier
+
+        return Verifier(manifest, generated)
+
+    def test_freshly_generated_documents_pass(self, manifest, generated):
+        assert self.verifier(manifest, generated).run() == 0
+
+    def test_tampered_tag_value_document_is_detected(self, manifest, generated):
+        # corelib の .spdx を書き換えると app1/product の .spdx が持つ
+        # ExternalDocumentRef SHA1 と合わなくなる
+        path = generated / "corelib-1.2.0.spdx"
+        path.write_text(
+            path.read_text(encoding="utf-8") + "\n## tampered\n", encoding="utf-8"
+        )
+        assert self.verifier(manifest, generated).run() == 1
+
+
 class TestSpdxValidity:
     def test_all_generated_documents_are_valid_spdx_2_3(self, generated):
         # SPDX 公式ツール (spdx-tools) によるパース + バリデーション
@@ -450,7 +570,11 @@ class TestSpdxValidity:
             validate_full_spdx_document,
         )
 
-        for doc_file in sorted(generated.glob("*.spdx.json")):
+        doc_files = sorted(generated.glob("*.spdx.json")) + sorted(
+            generated.glob("*.spdx")
+        )
+        assert len(doc_files) == 18
+        for doc_file in doc_files:
             document = parse_file(str(doc_file))
             messages = validate_full_spdx_document(document)
             assert messages == [], f"{doc_file.name}: {[str(m) for m in messages]}"

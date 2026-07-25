@@ -27,7 +27,12 @@ from sbomgen.generator import generate_sboms
 from sbomgen.rehash import rehash_sboms
 
 # test_generator.py の manifest フィクスチャ (fake binaries + qt/vendor) を再利用
-from test_generator import manifest, out_dir  # noqa: F401
+from test_generator import (  # noqa: F401
+    manifest,
+    out_dir,
+    tag_value_external_refs,
+    tag_value_lines,
+)
 
 
 def load_doc(d: Path, name: str) -> dict:
@@ -189,16 +194,89 @@ class TestNoBuildInputsNeeded:
         )
 
 
+class TestTagValueRehash:
+    def test_tag_value_artifact_checksum_updated(self, generated, artifact_dir):
+        sign_all_binaries(artifact_dir)
+        rehash_sboms(generated, artifact_dir)
+
+        lines = tag_value_lines(generated / "app1-1.0.0.spdx")
+        signed = artifact_dir / "app1.exe"
+        assert f"PackageChecksum: SHA256: {sha256_of(signed)}" in lines
+        assert f"PackageChecksum: SHA1: {sha1_of(signed)}" in lines
+
+    def test_tag_value_ref_chain_follows_tag_value_files(
+        self, generated, artifact_dir
+    ):
+        sign_all_binaries(artifact_dir)
+        rehash_sboms(generated, artifact_dir)
+
+        refs = tag_value_external_refs(generated / "app1-1.0.0.spdx")
+        assert refs["DocumentRef-corelib"][1] == sha1_of(
+            generated / "corelib-1.2.0.spdx"
+        )
+        product_refs = tag_value_external_refs(generated / "product-app1-1.0.0.spdx")
+        assert product_refs["DocumentRef-app1"][1] == sha1_of(
+            generated / "app1-1.0.0.spdx"
+        )
+
+    def test_json_chain_still_points_at_json_files(self, generated, artifact_dir):
+        sign_all_binaries(artifact_dir)
+        rehash_sboms(generated, artifact_dir)
+
+        refs = external_refs_of(load_doc(generated, "app1-1.0.0.spdx.json"))
+        assert refs["DocumentRef-corelib"]["checksum"]["checksumValue"] == sha1_of(
+            generated / "corelib-1.2.0.spdx.json"
+        )
+
+    def test_tag_value_qt_and_vendor_refs_unchanged(self, generated, artifact_dir):
+        before = tag_value_external_refs(generated / "app1-1.0.0.spdx")
+        sign_all_binaries(artifact_dir)
+        rehash_sboms(generated, artifact_dir)
+        after = tag_value_external_refs(generated / "app1-1.0.0.spdx")
+        assert after["DocumentRef-qtbase"] == before["DocumentRef-qtbase"]
+        assert after["DocumentRef-vendorlib"] == before["DocumentRef-vendorlib"]
+
+    def test_rehash_from_sbom_dir_only_covers_tag_value(
+        self, generated, artifact_dir, tmp_path
+    ):
+        # 署名サーバには SBOM 群 (両形式) と署名済みバイナリだけを渡す
+        import shutil
+
+        sign_all_binaries(artifact_dir)
+        sign_dir = tmp_path / "signserver-sbom"
+        sign_dir.mkdir()
+        for pattern in ("*.spdx.json", "*.spdx"):
+            for f in generated.glob(pattern):
+                shutil.copy(f, sign_dir)
+        sign_bin = tmp_path / "signserver-bin"
+        sign_bin.mkdir()
+        for f in artifact_dir.iterdir():
+            if f.suffix in (".exe", ".dll"):
+                shutil.copy(f, sign_bin)
+
+        rehash_sboms(sign_dir, sign_bin)
+
+        lines = tag_value_lines(sign_dir / "app1-1.0.0.spdx")
+        assert f"PackageChecksum: SHA256: {sha256_of(sign_bin / 'app1.exe')}" in lines
+        refs = tag_value_external_refs(sign_dir / "product-app1-1.0.0.spdx")
+        assert refs["DocumentRef-app1"][1] == sha1_of(sign_dir / "app1-1.0.0.spdx")
+
+
 class TestIdempotenceAndValidity:
     def test_rehash_is_idempotent(self, generated, artifact_dir):
         sign_all_binaries(artifact_dir)
         rehash_sboms(generated, artifact_dir)
         snapshot = {
-            f.name: f.read_bytes() for f in generated.glob("*.spdx.json")
+            f.name: f.read_bytes()
+            for pattern in ("*.spdx.json", "*.spdx")
+            for f in generated.glob(pattern)
         }
         rehash_sboms(generated, artifact_dir)
-        for f in generated.glob("*.spdx.json"):
-            assert f.read_bytes() == snapshot[f.name], f"{f.name} changed on 2nd rehash"
+        for pattern in ("*.spdx.json", "*.spdx"):
+            for f in generated.glob(pattern):
+                assert f.read_bytes() == snapshot[f.name], (
+                    f"{f.name} changed on 2nd rehash"
+                )
 
     def test_rehashed_documents_are_valid_spdx_2_3(self, generated, artifact_dir):
         from spdx_tools.spdx.parser.parse_anything import parse_file
@@ -208,7 +286,11 @@ class TestIdempotenceAndValidity:
 
         sign_all_binaries(artifact_dir)
         rehash_sboms(generated, artifact_dir)
-        for doc_file in sorted(generated.glob("*.spdx.json")):
+        doc_files = sorted(generated.glob("*.spdx.json")) + sorted(
+            generated.glob("*.spdx")
+        )
+        assert len(doc_files) == 18
+        for doc_file in doc_files:
             document = parse_file(str(doc_file))
             messages = validate_full_spdx_document(document)
             assert messages == [], f"{doc_file.name}: {[str(m) for m in messages]}"
