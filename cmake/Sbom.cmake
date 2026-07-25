@@ -1,7 +1,8 @@
 # Sbom.cmake — ビルド成果物 (EXE/DLL) の SPDX 2.3 SBOM 生成モジュール
 #
 # 各ドキュメントは JSON (<name>.spdx.json) とタグバリュー (<name>.spdx) の
-# 両形式で出力される。
+# 両形式で出力される。ExternalDocumentRef の SHA1 連鎖は形式ごとに自己完結し、
+# Qt 同梱 SBOM も両形式あるため参照先の形式を揃える。
 #
 # 使い方 (各リポジトリの CMakeLists.txt):
 #   sbom_add_target(<tgt>

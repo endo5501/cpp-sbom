@@ -13,7 +13,7 @@ Relation、CI 自動化(Jenkinsfile)のすべてを検証済み。
 |---|---|---|
 | フォーマット | SPDX 2.3(JSON + タグバリューの両方を出力) | Qt 6.8+ が SPDX 2.3 の SBOM を標準同梱し、Qt 自身がモジュール間参照に `ExternalDocumentRef` を使用している。相互参照の仕組みが成熟(Yocto 等で実績)。Qt 同梱 SBOM がタグバリューであるように、受け手のツールチェーンがどちらを前提にしていても渡せるよう両形式を出す |
 | 生成方式 | 自作 CMake モジュール + Python(標準ライブラリのみ) | パッケージマネージャ不使用の C++ ビルドで成果物 SBOM を生成できる既製ツールが存在しない(sbom-tool/cdxgen/Syft いずれも不適)。必要な情報はすべて CMake が保持している |
-| Qt との Relation | Qt 同梱のタグバリュー `.spdx` をパースし、`Qt6::Core` 等を PackageName 照合で SPDXID に解決 | SPDXID の命名規則(`qt-module-`)は Qt 内部実装のため主キーにしない。SHA1 は生成のたびに実ファイルから計算 |
+| Qt との Relation | Qt 同梱のタグバリュー `.spdx` をパースし、`Qt6::Core` 等を PackageName 照合で SPDXID に解決 | SPDXID の命名規則(`qt-module-`)は Qt 内部実装のため主キーにしない。SHA1 は生成のたびに実ファイルから計算(自分の出力形式に合わせて Qt の `.spdx` / `.spdx.json` を選ぶ) |
 | 受領 SBOM | IMPORTED ターゲットの `SBOM_SPDX_DOCUMENT` プロパティで紐付け | ライブラリの Config.cmake が受領 SBOM の場所を知っている、が自然なモデル |
 
 ## 生成される SBOM
@@ -37,8 +37,13 @@ build/sbom/
 両形式の内容は同一で、違うのは `ExternalDocumentRef` の SHA1 だけ。**SHA1 連鎖は
 形式ごとに自己完結**する — `.spdx.json` 内の参照は参照先の `.spdx.json` を、`.spdx`
 内の参照は参照先の `.spdx` を指すため、どちらか一式だけを受け取った相手でも連鎖を
-検証できる。Qt 同梱 SBOM(タグバリューのみ)と受領 SBOM(JSON のみ)は 1 形式しか
-存在しないので、両形式で同じ SHA1 になる。
+検証できる。
+
+Qt も各リポジトリ SBOM を `.spdx` / `.spdx.json` の両方で同梱しており、
+`DocumentNamespace` と パッケージ SPDXID は両者で一致する(実機 Qt 6.11.1 の
+40 モジュール全てで確認)。したがって Qt 参照も形式を揃える。`.spdx.json` が
+同梱されていない場合や名前空間が一致しない場合はタグバリュー版の SHA1 に
+フォールバックする。受領 SBOM は JSON しかないので両形式で同じ SHA1 になる。
 
 Relation の実例(app1-1.0.0.spdx.json、実際の Qt インストールの SPDXID に解決される):
 
@@ -119,7 +124,7 @@ Authenticode 署名は PE ファイル末尾に署名情報を追記するため
 :: [ビルドサーバ] Qt/vendor 等との Relation を張った SBOM を生成 (ハッシュは未署名時のもの)
 cmake --build build
 cmake --build build --target sbom
-:: → build\bin\ と build\sbom\ (両形式) を署名サーバへ受け渡す
+:: → build\bin\ と build\sbom\ 一式 (両形式) を署名サーバへ受け渡す
 
 :: [署名サーバ] 自社成果物にのみ署名 (受領 vendorlib.dll は署名しない)
 signtool sign /fd SHA256 /n "Example Corp" /tr http://timestamp... /td SHA256 ^
@@ -128,16 +133,23 @@ signtool sign /fd SHA256 /n "Example Corp" /tr http://timestamp... /td SHA256 ^
 python scripts\rehash_sbom.py --sbom-dir build\sbom --artifact-dir build\bin
 ```
 
-`rehash_sbom.py` が必要とする入力は **`*.spdx.json` と署名済みバイナリだけ**
-(タグバリュー版は更新後の JSON から再生成される)。Qt SBOM・vendor SBOM・ビルド
-マニフェストは署名サーバに配布しなくてよい。成果物ハッシュを更新すると SBOM ファイル
-自体の SHA1 が変わるため、それを `ExternalDocumentRef` で参照している他ドキュメントの
-SHA1 も依存順に連鎖更新する(両形式それぞれの連鎖を維持)。Qt/vendor など署名対象外
-(ローカルにないドキュメント)への参照は変更しない。
+`rehash_sbom.py` が必要とする入力は **`build/sbom/` 一式(両形式)と署名済み
+バイナリだけ**。Qt SBOM・vendor SBOM・ビルドマニフェストは署名サーバに配布しなくて
+よい。成果物ハッシュを更新すると SBOM ファイル自体の SHA1 が変わるため、それを
+`ExternalDocumentRef` で参照している他ドキュメントの SHA1 も依存順に連鎖更新する
+(両形式それぞれの連鎖を維持)。Qt/vendor など署名対象外(ローカルにないドキュメント)
+への参照は変更しない — Qt の SHA1 は形式ごとに異なるが、rehash は Qt SBOM を入力に
+取らないため、受け取ったタグバリューファイルからその値を読み取って保持する。
+(`*.spdx.json` だけを渡した場合もタグバリューは生成されるが、Qt 参照は JSON 版の
+SHA1 を引き継ぐ。)
 
 > 実測 (自社成果物6つを実署名 → rehash): verify が署名前は6件のハッシュ不一致を検出
 > → rehash で6成果物 + 11件のドキュメント間参照を更新 → verify 0エラー、SPDX 2.3
 > 準拠を維持、Qt 参照 SHA1 は不変。
+>
+> 両形式化後(実ビルド出力 + 署名を模擬したバイト追記で確認): 18ドキュメント・
+> 108件の相互参照チェックで 0エラー。JSON 版は Qt の `.spdx.json`、タグバリュー版は
+> Qt の `.spdx` を指したまま維持される。
 
 > 補足: Windows には署名前後で不変な「Authenticode ハッシュ」(証明書テーブル等を
 > 除外して計算)もあるが、これはファイル全体のハッシュではなく `sha256sum` 等での

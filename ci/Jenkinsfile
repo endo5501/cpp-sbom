@@ -3,9 +3,9 @@
 // 運用の全体像:
 //   [ビルドサーバ]  build → SBOM 生成 (Qt/vendor 等との Relation を完全に張る)
 //        │          この時点のハッシュは「未署名バイナリ」のもの
-//        │  成果物 (EXE/DLL) + build/sbom/*.spdx.json を受け渡し
-//        │  (SBOM は JSON + タグバリューの両形式で生成されるが、署名サーバへ
-//        │   渡すのは JSON だけでよい — タグバリュー版は rehash が再生成する)
+//        │  成果物 (EXE/DLL) + build/sbom/ 一式 (JSON + タグバリュー) を受け渡し
+//        │  (両形式を渡す: Qt など署名対象外ドキュメントへの参照 SHA1 は形式ごとに
+//        │   異なり、rehash は Qt SBOM を入力に取らないため受け取った値を保持する)
 //        ▼
 //   [署名サーバ]    USB トークンで署名 → rehash でハッシュを署名済みへ更新
 //                  (相互参照の SHA1 連鎖も維持される) → 検証 → アーカイブ
@@ -17,7 +17,7 @@
 //   ため、バイナリを往復させるのではなく「SBOM を署名サーバへ渡してハッシュだけ
 //   更新」する (動かすのはテキストファイルのみで事故が起きにくい)。
 //
-// 署名サーバが必要とする入力は build/sbom/*.spdx.json と署名済みバイナリだけ。
+// 署名サーバが必要とする入力は build/sbom/ 一式と署名済みバイナリだけ。
 // Qt SBOM・vendor SBOM・ビルドマニフェストは署名サーバに配布しなくてよい。
 //
 // 前提:
@@ -74,7 +74,7 @@ pipeline {
             steps {
                 // 成果物と SBOM を署名サーバへ受け渡す (stash / artifact / 共有ストレージ等)。
                 // build_id (=BUILD_TAG) を控えておき、署名ビルドと対応付ける。
-                archiveArtifacts artifacts: 'build/bin/**, build/sbom/*.spdx.json',
+                archiveArtifacts artifacts: 'build/bin/**, build/sbom/*.spdx.json, build/sbom/*.spdx',
                                  fingerprint: true
             }
         }
@@ -121,9 +121,10 @@ pipeline {
 //         stage('Rehash SBOM') {
 //             steps {
 //                 // 生成済み SBOM のハッシュを署名済みバイナリのものへ更新する。
-//                 // Qt/vendor SBOM もマニフェストも不要 — 入力は *.spdx.json と
-//                 // 署名済みバイナリだけ。相互参照の SHA1 連鎖も維持され、
-//                 // タグバリュー版 (*.spdx) は更新後の JSON から再生成される。
+//                 // Qt/vendor SBOM もマニフェストも不要 — 入力は build/sbom 一式と
+//                 // 署名済みバイナリだけ。両形式の SHA1 連鎖が維持され、
+//                 // タグバリュー版 (*.spdx) は更新後の JSON から再生成される
+//                 // (Qt 等への参照 SHA1 は受け取ったタグバリューから保持)。
 //                 bat 'python scripts\\rehash_sbom.py --sbom-dir build\\sbom --artifact-dir build\\bin'
 //             }
 //         }
