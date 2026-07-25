@@ -1,0 +1,84 @@
+{
+  "spdxVersion": "SPDX-2.3",
+  "dataLicense": "CC0-1.0",
+  "SPDXID": "SPDXRef-DOCUMENT",
+  "name": "qtbase-6.11.1",
+  "documentNamespace": "https://qt.io/spdxdocs/qtbase-fixture-host-windows-amd64-target-windows-msvc-amd64-00000000-0000-0000-0000-000000000001",
+  "creationInfo": {
+    "created": "2026-01-01T00:00:00Z",
+    "creators": [
+      "Organization: TheQtCompany",
+      "Tool: Qt Build System"
+    ]
+  },
+  "packages": [
+    {
+      "name": "qtbase",
+      "SPDXID": "SPDXRef-Package-qtbase-abc123def456",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "NOASSERTION",
+      "copyrightText": "NOASSERTION"
+    },
+    {
+      "name": "Core_Attribution_pcre2",
+      "SPDXID": "SPDXRef-Package-qtbase-qt-3rdparty-sources-Core-Attribution-pcre2-abc123def456",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "licenseConcluded": "BSD-3-Clause",
+      "licenseDeclared": "BSD-3-Clause",
+      "copyrightText": "NOASSERTION"
+    },
+    {
+      "name": "Core",
+      "SPDXID": "SPDXRef-Package-qtbase-qt-module-Core-abc123def456",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "licenseConcluded": "LicenseRef-Qt-Commercial OR LGPL-3.0-only",
+      "licenseDeclared": "LicenseRef-Qt-Commercial OR LGPL-3.0-only",
+      "copyrightText": "NOASSERTION"
+    },
+    {
+      "name": "Widgets",
+      "SPDXID": "SPDXRef-Package-qtbase-qt-module-Widgets-abc123def456",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "licenseConcluded": "LicenseRef-Qt-Commercial OR LGPL-3.0-only",
+      "licenseDeclared": "LicenseRef-Qt-Commercial OR LGPL-3.0-only",
+      "copyrightText": "NOASSERTION"
+    },
+    {
+      "name": "Xml",
+      "SPDXID": "SPDXRef-Package-qtbase-qt-module-Xml-abc123def456",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "licenseConcluded": "LicenseRef-Qt-Commercial OR LGPL-3.0-only",
+      "licenseDeclared": "LicenseRef-Qt-Commercial OR LGPL-3.0-only",
+      "copyrightText": "NOASSERTION"
+    },
+    {
+      "name": "Network",
+      "SPDXID": "SPDXRef-Package-qtbase-qt-module-Network-abc123def456",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "licenseConcluded": "LicenseRef-Qt-Commercial OR LGPL-3.0-only",
+      "licenseDeclared": "LicenseRef-Qt-Commercial OR LGPL-3.0-only",
+      "copyrightText": "NOASSERTION"
+    }
+  ],
+  "hasExtractedLicensingInfos": [
+    {
+      "licenseId": "LicenseRef-Qt-Commercial",
+      "name": "Qt Commercial License",
+      "extractedText": "Qt commercial license terms (fixture)."
+    }
+  ],
+  "relationships": [
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-qtbase-abc123def456"
+    }
+  ]
+}

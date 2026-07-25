@@ -1,0 +1,58 @@
+{
+  "spdxVersion": "SPDX-2.3",
+  "dataLicense": "CC0-1.0",
+  "SPDXID": "SPDXRef-DOCUMENT",
+  "name": "qt5compat-6.11.1",
+  "documentNamespace": "https://qt.io/spdxdocs/qt5compat-fixture-host-windows-amd64-target-windows-msvc-amd64-00000000-0000-0000-0000-000000000002",
+  "creationInfo": {
+    "created": "2026-01-01T00:00:00Z",
+    "creators": [
+      "Organization: TheQtCompany",
+      "Tool: Qt Build System"
+    ]
+  },
+  "externalDocumentRefs": [
+    {
+      "externalDocumentId": "DocumentRef-qtbase",
+      "spdxDocument": "https://qt.io/spdxdocs/qtbase-fixture-host-windows-amd64-target-windows-msvc-amd64-00000000-0000-0000-0000-000000000001",
+      "checksum": {
+        "algorithm": "SHA1",
+        "checksumValue": "0000000000000000000000000000000000000000"
+      }
+    }
+  ],
+  "packages": [
+    {
+      "name": "qt5compat",
+      "SPDXID": "SPDXRef-Package-qt5compat-fedcba987654",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "NOASSERTION",
+      "copyrightText": "NOASSERTION"
+    },
+    {
+      "name": "Core5Compat",
+      "SPDXID": "SPDXRef-Package-qt5compat-qt-module-Core5Compat-fedcba987654",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": false,
+      "licenseConcluded": "LicenseRef-Qt-Commercial OR LGPL-3.0-only",
+      "licenseDeclared": "LicenseRef-Qt-Commercial OR LGPL-3.0-only",
+      "copyrightText": "NOASSERTION"
+    }
+  ],
+  "hasExtractedLicensingInfos": [
+    {
+      "licenseId": "LicenseRef-Qt-Commercial",
+      "name": "Qt Commercial License",
+      "extractedText": "Qt commercial license terms (fixture)."
+    }
+  ],
+  "relationships": [
+    {
+      "spdxElementId": "SPDXRef-DOCUMENT",
+      "relationshipType": "DESCRIBES",
+      "relatedSpdxElement": "SPDXRef-Package-qt5compat-fedcba987654"
+    }
+  ]
+}

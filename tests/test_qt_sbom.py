@@ -64,11 +64,49 @@ class TestResolve:
 
 
 class TestDocumentChecksum:
-    def test_document_sha1_matches_file_content(self, qt_sbom_dir):
-        # ExternalDocumentRef に載せる SHA1 はタグバリュー .spdx ファイル自体のもの
+    """Qt は同じドキュメントを .spdx と .spdx.json の両方で同梱している
+    (DocumentNamespace / SPDXID は一致)。自分たちの SBOM の形式に合わせて
+    参照先ファイルを選べるよう、両形式の SHA1 を解決する。"""
+
+    def test_document_sha1_matches_tag_value_file(self, qt_sbom_dir):
         index = QtSbomIndex.load(qt_sbom_dir)
         ref = index.resolve("Qt6::Core")
+        assert ref.document_file.name == "qtbase-6.11.1.spdx"
         assert ref.document_sha1 == sha1_of(qt_sbom_dir / "qtbase-6.11.1.spdx")
+
+    def test_json_document_sha1_matches_json_file(self, qt_sbom_dir):
+        index = QtSbomIndex.load(qt_sbom_dir)
+        ref = index.resolve("Qt6::Core")
+        assert ref.document_file_json.name == "qtbase-6.11.1.spdx.json"
+        assert ref.document_sha1_json == sha1_of(
+            qt_sbom_dir / "qtbase-6.11.1.spdx.json"
+        )
+        assert ref.document_sha1_json != ref.document_sha1
+
+    def test_falls_back_to_tag_value_when_json_absent(self, qt_sbom_dir, tmp_path):
+        # .spdx.json を同梱しない Qt インストールでも動くこと
+        import shutil
+
+        shutil.copy(qt_sbom_dir / "qtbase-6.11.1.spdx", tmp_path)
+        ref = QtSbomIndex.load(tmp_path).resolve("Qt6::Core")
+        assert ref.document_file_json is None
+        assert ref.document_sha1_json == ref.document_sha1
+
+    def test_json_ignored_when_namespace_differs(self, qt_sbom_dir, tmp_path):
+        # 別ドキュメントを .spdx.json として掴まないこと (SHA1 と名前空間の
+        # 組み合わせが壊れると参照が検証不能になる)
+        import shutil
+
+        shutil.copy(qt_sbom_dir / "qtbase-6.11.1.spdx", tmp_path)
+        (tmp_path / "qtbase-6.11.1.spdx.json").write_text(
+            '{"spdxVersion": "SPDX-2.3", '
+            '"documentNamespace": "https://qt.io/spdxdocs/some-other-document", '
+            '"packages": []}',
+            encoding="utf-8",
+        )
+        ref = QtSbomIndex.load(tmp_path).resolve("Qt6::Core")
+        assert ref.document_file_json is None
+        assert ref.document_sha1_json == ref.document_sha1
 
 
 @pytest.mark.skipif(
@@ -94,3 +132,12 @@ class TestRealQtInstall:
         assert ref.repo == expected_repo
         assert ref.document_namespace.startswith("https://qt.io/spdxdocs/")
         assert ref.document_sha1 == sha1_of(ref.document_file)
+
+    @pytest.mark.parametrize("target", ["Qt6::Core", "Qt6::Core5Compat"])
+    def test_real_install_ships_both_formats(self, target):
+        # 実機の Qt 6.11.1 は .spdx と .spdx.json を同梱し、名前空間は一致する
+        ref = QtSbomIndex.load(REAL_QT_SBOM_DIR).resolve(target)
+        assert ref.document_file_json is not None
+        assert ref.document_file_json.name.endswith(".spdx.json")
+        assert ref.document_sha1_json == sha1_of(ref.document_file_json)
+        assert ref.document_sha1_json != ref.document_sha1

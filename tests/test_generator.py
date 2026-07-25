@@ -233,8 +233,9 @@ class TestQtRelations:
         ref = refs["DocumentRef-qtbase"]
         assert ref["spdxDocument"].startswith("https://qt.io/spdxdocs/qtbase-fixture")
         assert ref["checksum"]["algorithm"] == "SHA1"
+        # Qt も両形式を同梱するので JSON 版は Qt の .spdx.json を指す
         assert ref["checksum"]["checksumValue"] == sha1_of(
-            qt_sbom_dir / "qtbase-6.11.1.spdx"
+            qt_sbom_dir / "qtbase-6.11.1.spdx.json"
         )
 
         links = relationships_of(doc, "DYNAMIC_LINK")
@@ -251,7 +252,7 @@ class TestQtRelations:
         assert "DocumentRef-qtbase" in refs
         assert "DocumentRef-qt5compat" in refs
         assert refs["DocumentRef-qt5compat"]["checksum"]["checksumValue"] == sha1_of(
-            qt_sbom_dir / "qt5compat-6.11.1.spdx"
+            qt_sbom_dir / "qt5compat-6.11.1.spdx.json"
         )
 
         links = relationships_of(doc, "DYNAMIC_LINK")
@@ -522,15 +523,35 @@ class TestTagValueOutput:
             generated / "corelib-1.2.0.spdx"
         )
 
-    def test_qt_and_vendor_refs_identical_in_both_formats(
-        self, generated, qt_sbom_dir, vendor_sbom_file
+    def test_qt_refs_follow_the_document_format(
+        self, generated, qt_sbom_dir
     ):
-        # Qt / 受領 SBOM は 1 形式しか存在しない → 両形式で同じ SHA1
-        refs = tag_value_external_refs(generated / "app1-1.0.0.spdx")
-        assert refs["DocumentRef-qtbase"][1] == sha1_of(
+        # Qt も両形式を同梱する → タグバリュー版は Qt の .spdx を指す
+        tv_refs = tag_value_external_refs(generated / "app1-1.0.0.spdx")
+        assert tv_refs["DocumentRef-qtbase"][1] == sha1_of(
             qt_sbom_dir / "qtbase-6.11.1.spdx"
         )
-        assert refs["DocumentRef-vendorlib"][1] == sha1_of(vendor_sbom_file)
+        json_refs = external_refs_of(load_doc(generated, "app1-1.0.0.spdx.json"))
+        assert json_refs["DocumentRef-qtbase"]["checksum"]["checksumValue"] == sha1_of(
+            qt_sbom_dir / "qtbase-6.11.1.spdx.json"
+        )
+        # 名前空間は同一ドキュメントなので両形式で一致
+        assert (
+            tv_refs["DocumentRef-qtbase"][0]
+            == json_refs["DocumentRef-qtbase"]["spdxDocument"]
+        )
+
+    def test_received_sbom_ref_identical_in_both_formats(
+        self, generated, vendor_sbom_file
+    ):
+        # 受領 SBOM は JSON しか存在しない → 両形式で同じ SHA1
+        tv_refs = tag_value_external_refs(generated / "app1-1.0.0.spdx")
+        json_refs = external_refs_of(load_doc(generated, "app1-1.0.0.spdx.json"))
+        assert tv_refs["DocumentRef-vendorlib"][1] == sha1_of(vendor_sbom_file)
+        assert (
+            json_refs["DocumentRef-vendorlib"]["checksum"]["checksumValue"]
+            == sha1_of(vendor_sbom_file)
+        )
 
     def test_custom_license_embedded_in_tag_value(self, generated):
         text = (generated / "corelib-1.2.0.spdx").read_text(encoding="utf-8")
