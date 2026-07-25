@@ -4,6 +4,8 @@
 //   [ビルドサーバ]  build → SBOM 生成 (Qt/vendor 等との Relation を完全に張る)
 //        │          この時点のハッシュは「未署名バイナリ」のもの
 //        │  成果物 (EXE/DLL) + build/sbom/*.spdx.json を受け渡し
+//        │  (SBOM は JSON + タグバリューの両形式で生成されるが、署名サーバへ
+//        │   渡すのは JSON だけでよい — タグバリュー版は rehash が再生成する)
 //        ▼
 //   [署名サーバ]    USB トークンで署名 → rehash でハッシュを署名済みへ更新
 //                  (相互参照の SHA1 連鎖も維持される) → 検証 → アーカイブ
@@ -119,22 +121,23 @@ pipeline {
 //         stage('Rehash SBOM') {
 //             steps {
 //                 // 生成済み SBOM のハッシュを署名済みバイナリのものへ更新する。
-//                 // Qt/vendor SBOM もマニフェストも不要 — 入力は SBOM 群と署名済み
-//                 // バイナリだけ。相互参照の SHA1 連鎖も維持される。
+//                 // Qt/vendor SBOM もマニフェストも不要 — 入力は *.spdx.json と
+//                 // 署名済みバイナリだけ。相互参照の SHA1 連鎖も維持され、
+//                 // タグバリュー版 (*.spdx) は更新後の JSON から再生成される。
 //                 bat 'python scripts\\rehash_sbom.py --sbom-dir build\\sbom --artifact-dir build\\bin'
 //             }
 //         }
 //
 //         stage('Validate SBOM') {
 //             steps {
-//                 // SPDX 2.3 準拠検証 (公式 spdx-tools)
+//                 // SPDX 2.3 準拠検証 (公式 spdx-tools) — 両形式を検証する
 //                 bat '''
 //                     uv sync --frozen
-//                     for %%f in (build\\sbom\\*.spdx.json) do (
+//                     for %%f in (build\\sbom\\*.spdx.json build\\sbom\\*.spdx) do (
 //                         uv run pyspdxtools -i "%%f" || exit /b 1
 //                     )
 //                 '''
-//                 // 相互参照 + 署名済み成果物チェックサムの整合検証
+//                 // 両形式の相互参照 + 署名済み成果物チェックサムの整合検証
 //                 // (--manifest はビルドサーバから持ち込めば cross-doc/Qt/vendor も検査可能。
 //                 //  署名サーバに Qt/vendor が無い場合は成果物ハッシュ照合のみでも可)
 //                 bat 'python scripts\\verify_sbom.py --manifest build\\sbom_manifest.json --sbom-dir build\\sbom'
@@ -143,7 +146,9 @@ pipeline {
 //
 //         stage('Archive final SBOM') {
 //             steps {
-//                 archiveArtifacts artifacts: 'build/sbom/*.spdx.json', fingerprint: true
+//                 // 出荷用に両形式をアーカイブする
+//                 archiveArtifacts artifacts: 'build/sbom/*.spdx.json, build/sbom/*.spdx',
+//                                  fingerprint: true
 //             }
 //         }
 //     }

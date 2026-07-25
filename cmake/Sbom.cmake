@@ -1,5 +1,8 @@
 # Sbom.cmake — ビルド成果物 (EXE/DLL) の SPDX 2.3 SBOM 生成モジュール
 #
+# 各ドキュメントは JSON (<name>.spdx.json) とタグバリュー (<name>.spdx) の
+# 両形式で出力される。
+#
 # 使い方 (各リポジトリの CMakeLists.txt):
 #   sbom_add_target(<tgt>
 #       [LICENSE_DECLARED <SPDX式>]    宣言ライセンス (LicenseRef-* 可)
@@ -385,7 +388,7 @@ function(sbom_finalize)
                 --manifest "${_manifest_file}"
                 --out-dir "${ARG_OUTPUT_DIR}"
         DEPENDS ${_artifact_targets}
-        COMMENT "Generating SPDX 2.3 SBOM documents into ${ARG_OUTPUT_DIR}"
+        COMMENT "Generating SPDX 2.3 SBOM documents (JSON + tag:value) into ${ARG_OUTPUT_DIR}"
         VERBATIM
     )
 

@@ -11,25 +11,34 @@ Relation、CI 自動化(Jenkinsfile)のすべてを検証済み。
 
 | 項目 | 決定 | 理由 |
 |---|---|---|
-| フォーマット | SPDX 2.3(JSON) | Qt 6.8+ が SPDX 2.3 の SBOM を標準同梱し、Qt 自身がモジュール間参照に `ExternalDocumentRef` を使用している。相互参照の仕組みが成熟(Yocto 等で実績) |
+| フォーマット | SPDX 2.3(JSON + タグバリューの両方を出力) | Qt 6.8+ が SPDX 2.3 の SBOM を標準同梱し、Qt 自身がモジュール間参照に `ExternalDocumentRef` を使用している。相互参照の仕組みが成熟(Yocto 等で実績)。Qt 同梱 SBOM がタグバリューであるように、受け手のツールチェーンがどちらを前提にしていても渡せるよう両形式を出す |
 | 生成方式 | 自作 CMake モジュール + Python(標準ライブラリのみ) | パッケージマネージャ不使用の C++ ビルドで成果物 SBOM を生成できる既製ツールが存在しない(sbom-tool/cdxgen/Syft いずれも不適)。必要な情報はすべて CMake が保持している |
 | Qt との Relation | Qt 同梱のタグバリュー `.spdx` をパースし、`Qt6::Core` 等を PackageName 照合で SPDXID に解決 | SPDXID の命名規則(`qt-module-`)は Qt 内部実装のため主キーにしない。SHA1 は生成のたびに実ファイルから計算 |
 | 受領 SBOM | IMPORTED ターゲットの `SBOM_SPDX_DOCUMENT` プロパティで紐付け | ライブラリの Config.cmake が受領 SBOM の場所を知っている、が自然なモデル |
 
 ## 生成される SBOM
 
+各ドキュメントは **JSON (`.spdx.json`) とタグバリュー (`.spdx`) の両形式**で出力される。
+
 ```
 build/sbom/
 ├── corelib-1.2.0.spdx.json      # リポジトリ単位 (EXE/DLL ごとに Package + チェックサム)
-├── gui1lib-2.0.1.spdx.json
-├── gui2lib-2.1.0.spdx.json      #   Core5Compat → qt5compat ドキュメントを参照
-├── app1-1.0.0.spdx.json         #   Qt / corelib / gui1lib / vendorlib を参照
-├── app2-2.0.0.spdx.json
-├── service-0.9.0.spdx.json      #   Qt 非依存 (SQLite 静的リンクのみ)
-├── product-app1-1.0.0.spdx.json # 製品 (用途による組み合わせ) 単位のバンドル
-├── product-app2-1.0.0.spdx.json
-└── product-service-1.0.0.spdx.json
+├── corelib-1.2.0.spdx           #   同じドキュメントのタグバリュー版
+├── gui1lib-2.0.1.spdx{,.json}
+├── gui2lib-2.1.0.spdx{,.json}   #   Core5Compat → qt5compat ドキュメントを参照
+├── app1-1.0.0.spdx{,.json}      #   Qt / corelib / gui1lib / vendorlib を参照
+├── app2-2.0.0.spdx{,.json}
+├── service-0.9.0.spdx{,.json}   #   Qt 非依存 (SQLite 静的リンクのみ)
+├── product-app1-1.0.0.spdx{,.json}  # 製品 (用途による組み合わせ) 単位のバンドル
+├── product-app2-1.0.0.spdx{,.json}
+└── product-service-1.0.0.spdx{,.json}
 ```
+
+両形式の内容は同一で、違うのは `ExternalDocumentRef` の SHA1 だけ。**SHA1 連鎖は
+形式ごとに自己完結**する — `.spdx.json` 内の参照は参照先の `.spdx.json` を、`.spdx`
+内の参照は参照先の `.spdx` を指すため、どちらか一式だけを受け取った相手でも連鎖を
+検証できる。Qt 同梱 SBOM(タグバリューのみ)と受領 SBOM(JSON のみ)は 1 形式しか
+存在しないので、両形式で同じ SHA1 になる。
 
 Relation の実例(app1-1.0.0.spdx.json、実際の Qt インストールの SPDXID に解決される):
 
@@ -110,7 +119,7 @@ Authenticode 署名は PE ファイル末尾に署名情報を追記するため
 :: [ビルドサーバ] Qt/vendor 等との Relation を張った SBOM を生成 (ハッシュは未署名時のもの)
 cmake --build build
 cmake --build build --target sbom
-:: → build\bin\ と build\sbom\*.spdx.json を署名サーバへ受け渡す
+:: → build\bin\ と build\sbom\ (両形式) を署名サーバへ受け渡す
 
 :: [署名サーバ] 自社成果物にのみ署名 (受領 vendorlib.dll は署名しない)
 signtool sign /fd SHA256 /n "Example Corp" /tr http://timestamp... /td SHA256 ^
@@ -119,10 +128,11 @@ signtool sign /fd SHA256 /n "Example Corp" /tr http://timestamp... /td SHA256 ^
 python scripts\rehash_sbom.py --sbom-dir build\sbom --artifact-dir build\bin
 ```
 
-`rehash_sbom.py` が必要とする入力は **SBOM 群と署名済みバイナリだけ**。Qt SBOM・
-vendor SBOM・ビルドマニフェストは署名サーバに配布しなくてよい。成果物ハッシュを
-更新すると SBOM ファイル自体の SHA1 が変わるため、それを `ExternalDocumentRef` で
-参照している他ドキュメントの SHA1 も依存順に連鎖更新する。Qt/vendor など署名対象外
+`rehash_sbom.py` が必要とする入力は **`*.spdx.json` と署名済みバイナリだけ**
+(タグバリュー版は更新後の JSON から再生成される)。Qt SBOM・vendor SBOM・ビルド
+マニフェストは署名サーバに配布しなくてよい。成果物ハッシュを更新すると SBOM ファイル
+自体の SHA1 が変わるため、それを `ExternalDocumentRef` で参照している他ドキュメントの
+SHA1 も依存順に連鎖更新する(両形式それぞれの連鎖を維持)。Qt/vendor など署名対象外
 (ローカルにないドキュメント)への参照は変更しない。
 
 > 実測 (自社成果物6つを実署名 → rehash): verify が署名前は6件のハッシュ不一致を検出
@@ -138,10 +148,11 @@ vendor SBOM・ビルドマニフェストは署名サーバに配布しなくて
 
 ```bash
 uv sync                       # 初回のみ (pytest + spdx-tools)
-uv run pytest                 # 生成器・再ハッシュの単体テスト
-uv run pyspdxtools -i build/sbom/app1-1.0.0.spdx.json   # SPDX 2.3 準拠検証
+uv run pytest                 # 生成器・再ハッシュ・タグバリュー直列化の単体テスト
+uv run pyspdxtools -i build/sbom/app1-1.0.0.spdx.json   # SPDX 2.3 準拠検証 (JSON)
+uv run pyspdxtools -i build/sbom/app1-1.0.0.spdx        #   同 (タグバリュー)
 python scripts/verify_sbom.py --manifest build/sbom_manifest.json --sbom-dir build/sbom
-                              # 相互参照の SHA1 / SPDXID / 成果物チェックサム整合
+                              # 両形式の相互参照 SHA1 / SPDXID / 成果物チェックサム整合
 ```
 
 CI は [ci/Jenkinsfile](ci/Jenkinsfile) 参照(ビルドサーバ: configure → build → sbom → 受け渡し /
@@ -151,7 +162,8 @@ CI は [ci/Jenkinsfile](ci/Jenkinsfile) 参照(ビルドサーバ: configure →
 
 ```
 cmake/Sbom.cmake         SBOM 収集 CMake モジュール (再利用可能な共通部品)
-scripts/sbomgen/         SPDX 2.3 生成器 + 再ハッシュ (Python 標準ライブラリのみ)
+scripts/sbomgen/         SPDX 2.3 生成器 + タグバリュー直列化 + 再ハッシュ
+                         (Python 標準ライブラリのみ)
 scripts/generate_sbom.py `ninja sbom` から呼ばれる生成 CLI (ビルドサーバ)
 scripts/rehash_sbom.py   署名後のハッシュ更新 CLI (署名サーバ)
 scripts/verify_sbom.py   相互参照整合性の検証 CLI
