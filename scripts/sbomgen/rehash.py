@@ -18,6 +18,10 @@
     依存順 (参照先を先に確定) に更新する。
   - Qt/vendor などローカルに存在しないドキュメントへの参照は変更しない
     (署名対象外でファイルも変わらないため)。
+
+JSON (.spdx.json) とタグバリュー (.spdx) の両形式を書き戻す。タグバリュー版は
+更新後の JSON から再生成し、ExternalDocumentRef は参照先の .spdx を指すよう
+差し替える (SHA1 連鎖が形式ごとに自己完結する — 生成器と同じ方針)。
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ import json
 from pathlib import Path
 
 from .generator import dumps_spdx
+from .tagvalue import dumps_tag_value, retarget_external_refs
 
 
 def _sha1_bytes(data: bytes) -> str:
@@ -112,7 +117,9 @@ def rehash_sboms(
 
     summary = {"rehashed_artifacts": [], "updated_refs": 0, "written": [],
                "unmatched_artifacts": []}
-    ns_sha1: dict[str, str] = {}  # 確定済みローカルドキュメントのファイル SHA1
+    # 確定済みローカルドキュメントのファイル SHA1 (形式ごと)
+    ns_sha1: dict[str, str] = {}
+    ns_sha1_tagvalue: dict[str, str] = {}
 
     for path, doc in _topo_order(by_ns):
         # a) 成果物パッケージのチェックサムを署名済みバイナリへ更新
@@ -138,10 +145,19 @@ def rehash_sboms(
                     ref["checksum"]["checksumValue"] = ns_sha1[target_ns]
                     summary["updated_refs"] += 1
 
-        # 書き出してこのドキュメントのファイル SHA1 を確定
+        # 書き出してこのドキュメントのファイル SHA1 を形式ごとに確定
+        namespace = doc["documentNamespace"]
         out_path = out_dir / path.name
         out_path.write_text(dumps_spdx(doc), encoding="utf-8")
-        ns_sha1[doc["documentNamespace"]] = _sha1_bytes(out_path.read_bytes())
+        ns_sha1[namespace] = _sha1_bytes(out_path.read_bytes())
         summary["written"].append(out_path)
+
+        tagvalue_path = out_dir / (path.name[: -len(".spdx.json")] + ".spdx")
+        tagvalue_path.write_text(
+            dumps_tag_value(retarget_external_refs(doc, ns_sha1_tagvalue)),
+            encoding="utf-8",
+        )
+        ns_sha1_tagvalue[namespace] = _sha1_bytes(tagvalue_path.read_bytes())
+        summary["written"].append(tagvalue_path)
 
     return summary

@@ -1,18 +1,23 @@
-"""ビルドマニフェスト (CMake が出力する JSON) から SPDX 2.3 JSON を生成する。
+"""ビルドマニフェスト (CMake が出力する JSON) から SPDX 2.3 を生成する。
+
+各ドキュメントは JSON (.spdx.json) とタグバリュー (.spdx) の両形式で出力する。
 
 生成物:
-  - リポジトリ単位ドキュメント <repo>-<version>.spdx.json
+  - リポジトリ単位ドキュメント <repo>-<version>.spdx.json / .spdx
       EXE/DLL ごとに 1 Package (チェックサム付き)。依存は
         * Qt モジュール          -> ExternalDocumentRef + DYNAMIC_LINK
         * 受領 SBOM (vendorlib)  -> ExternalDocumentRef + DYNAMIC_LINK
         * 他リポジトリの成果物   -> ExternalDocumentRef + DYNAMIC_LINK
         * 静的ライブラリ (SQLite)-> 埋め込み Package + STATIC_LINK
       記録するのは各ターゲットの直接依存のみ。
-  - 製品単位ドキュメント <product>-<version>.spdx.json
+  - 製品単位ドキュメント <product>-<version>.spdx.json / .spdx
       構成リポジトリ/受領 SBOM を ExternalDocumentRef で束ね DEPENDS_ON を張る。
 
 ExternalDocumentRef の SHA1 は参照先ドキュメントファイルそのものに対して
-計算する (Qt はタグバリュー .spdx、自リポジトリ/受領分は .spdx.json)。
+計算する。自リポジトリのドキュメントは 2 形式あるため SHA1 連鎖は形式ごとに
+自己完結させる (JSON 版は参照先の .spdx.json、タグバリュー版は参照先の
+.spdx を指す)。Qt はタグバリュー .spdx、受領分は .spdx.json しか存在しない
+ので両形式で同じ SHA1 になる。
 リポジトリ間参照があるため、依存されるリポジトリから先に生成する。
 """
 
@@ -26,6 +31,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .qt_sbom import QtSbomIndex
+from .tagvalue import dumps_tag_value, retarget_external_refs
 
 TOOL_NAME = "cpp-sbom-generator"
 TOOL_VERSION = "0.1.0"
@@ -162,8 +168,24 @@ class _DocBuilder:
             ]
         return doc
 
-    def write(self, path: Path) -> None:
-        path.write_text(dumps_spdx(self.to_dict()), encoding="utf-8")
+    def write(
+        self, out_dir: Path, doc_name: str, tagvalue_sha1_by_ns: dict[str, str]
+    ) -> tuple[Path, Path]:
+        """JSON とタグバリューの両形式を書き出し (json_path, tagvalue_path) を返す。
+
+        tagvalue_sha1_by_ns は DocumentNamespace -> 参照先 .spdx の SHA1。
+        タグバリュー版の ExternalDocumentRef はこちらを指す (形式ごとに
+        SHA1 連鎖が自己完結する)。
+        """
+        doc = self.to_dict()
+        json_path = out_dir / f"{doc_name}.spdx.json"
+        json_path.write_text(dumps_spdx(doc), encoding="utf-8")
+        tagvalue_path = out_dir / f"{doc_name}.spdx"
+        tagvalue_path.write_text(
+            dumps_tag_value(retarget_external_refs(doc, tagvalue_sha1_by_ns)),
+            encoding="utf-8",
+        )
+        return json_path, tagvalue_path
 
 
 class _Generator:
@@ -207,6 +229,8 @@ class _Generator:
 
         # 生成済みリポジトリドキュメントの情報 (repo -> {...})
         self.generated: dict[str, dict] = {}
+        # 生成済みドキュメントの DocumentNamespace -> タグバリュー版ファイルの SHA1
+        self.tagvalue_sha1_by_ns: dict[str, str] = {}
 
     # ---- 依存解決 ------------------------------------------------------
 
@@ -384,7 +408,7 @@ class _Generator:
                     if definition:
                         doc.add_extracted_license(definition)
 
-    def _generate_repo_doc(self, repo: str) -> Path:
+    def _generate_repo_doc(self, repo: str) -> list[Path]:
         targets = self.repo_targets[repo]
         version = targets[0].get("version", "0")
         doc_name = f"{repo}-{version}"
@@ -398,15 +422,17 @@ class _Generator:
                 self._add_link(doc, pkg["SPDXID"], link, repo, visited_static=set())
 
         self._embed_referenced_license_defs(doc)
-        out_file = self.out_dir / f"{doc_name}.spdx.json"
-        doc.write(out_file)
+        json_file, tagvalue_file = doc.write(
+            self.out_dir, doc_name, self.tagvalue_sha1_by_ns
+        )
         self.generated[repo] = {
-            "file": out_file,
+            "file": json_file,
             "namespace": doc.namespace,
-            "sha1": _sha1(out_file),
+            "sha1": _sha1(json_file),
             "doc_name": doc_name,
         }
-        return out_file
+        self.tagvalue_sha1_by_ns[doc.namespace] = _sha1(tagvalue_file)
+        return [json_file, tagvalue_file]
 
     # ---- 製品ドキュメント ------------------------------------------------
 
@@ -433,7 +459,7 @@ class _Generator:
             queue.extend(t.get("links", []))
         return artifacts, received
 
-    def _generate_product_doc(self, product: dict) -> Path:
+    def _generate_product_doc(self, product: dict) -> list[Path]:
         name = product["name"]
         version = product.get("version", "0")
         doc_name = f"{name}-{version}"
@@ -473,9 +499,11 @@ class _Generator:
             )
 
         self._embed_referenced_license_defs(doc)
-        out_file = self.out_dir / f"{doc_name}.spdx.json"
-        doc.write(out_file)
-        return out_file
+        json_file, tagvalue_file = doc.write(
+            self.out_dir, doc_name, self.tagvalue_sha1_by_ns
+        )
+        self.tagvalue_sha1_by_ns[doc.namespace] = _sha1(tagvalue_file)
+        return [json_file, tagvalue_file]
 
     # ---- エントリポイント -------------------------------------------------
 
@@ -483,9 +511,9 @@ class _Generator:
         self.out_dir.mkdir(parents=True, exist_ok=True)
         written: list[Path] = []
         for repo in self._topo_repo_order():
-            written.append(self._generate_repo_doc(repo))
+            written.extend(self._generate_repo_doc(repo))
         for product in self.manifest.get("products", []):
-            written.append(self._generate_product_doc(product))
+            written.extend(self._generate_product_doc(product))
         return written
 
 

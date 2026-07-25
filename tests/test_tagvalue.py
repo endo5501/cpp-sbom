@@ -129,7 +129,11 @@ class TestDocumentHeader:
             assert expected in lines(text)
 
     def test_header_comes_first(self, text):
-        assert lines(text)[0] == "SPDXVersion: SPDX-2.3"
+        # 先頭はセクション見出し (spdx-tools のライタに合わせる)、最初のタグは SPDXVersion
+        assert lines(text)[0] == "## Document Information"
+        assert next(ln for ln in lines(text) if not ln.startswith("##")) == (
+            "SPDXVersion: SPDX-2.3"
+        )
         # SPDXID: SPDXRef-DOCUMENT はドキュメントヘッダのもの (Package より前)
         assert index_of(text, "SPDXID: SPDXRef-DOCUMENT") < index_of(
             text, "PackageName: corelib"
