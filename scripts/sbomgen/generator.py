@@ -39,6 +39,37 @@ from .tagvalue import dumps_tag_value, retarget_external_refs
 TOOL_NAME = "cpp-sbom-generator"
 TOOL_VERSION = "0.1.0"
 
+# 2026年版SBOM最小要素の「SBOM生成コンテキスト」と「SBOMバージョン」。
+# SPDX 2.3 に専用フィールドが無いため creationInfo.comment (タグバリューでは
+# CreatorComment) に機械可読な key: value 行で記録する。本ツールは CMake の
+# リンクグラフ (ビルド時情報) から生成するため、生成コンテキストは常に build。
+SBOM_GENERATION_CONTEXT = "build"
+SBOM_DOC_VERSION_INITIAL = "1.0.0"
+_SBOM_VERSION_LINE = re.compile(r"^SBOM-Version: (\d+)\.(\d+)\.(\d+)$")
+
+
+def make_creation_comment(sbom_version: str = SBOM_DOC_VERSION_INITIAL) -> str:
+    return (
+        f"SBOM-Version: {sbom_version}\n"
+        f"SBOM-Generation-Context: {SBOM_GENERATION_CONTEXT}"
+    )
+
+
+def bump_sbom_version_comment(comment: str | None) -> str:
+    """creationInfo.comment の SBOM-Version 行の patch を上げる。
+
+    行が無い場合 (旧版生成器の SBOM) は初版 1.0.0 からの変更とみなし
+    1.0.1 の行を先頭に加える。他の行は保持する。
+    """
+    lines = comment.splitlines() if comment else []
+    for i, line in enumerate(lines):
+        m = _SBOM_VERSION_LINE.match(line)
+        if m:
+            major, minor, patch = map(int, m.groups())
+            lines[i] = f"SBOM-Version: {major}.{minor}.{patch + 1}"
+            return "\n".join(lines)
+    return "\n".join(["SBOM-Version: 1.0.1"] + lines)
+
 # LoadLibrary 等で実行時ロードされる依存 (リンクグラフに現れない) に付ける
 # RelationshipComment — リンク時の DYNAMIC_LINK と区別できるようにする
 RUNTIME_LOAD_COMMENT = (
@@ -166,6 +197,7 @@ class _DocBuilder:
             "creationInfo": {
                 "created": _now_iso(),
                 "creators": self.creators,
+                "comment": make_creation_comment(),
             },
             "packages": self.packages,
             "relationships": self.relationships,
@@ -292,6 +324,8 @@ class _Generator:
         pkg = {
             "name": describe["name"],
             "SPDXID": _package_id(describe["name"]),
+            # 提供主体不明は省略せず明示する (2026年版SBOM最小要素)
+            "supplier": describe.get("supplier", "NOASSERTION"),
             "downloadLocation": describe.get("download", "NOASSERTION"),
             "filesAnalyzed": False,
             "licenseConcluded": describe.get("license", "NOASSERTION"),
@@ -300,8 +334,6 @@ class _Generator:
         }
         if describe.get("version"):
             pkg["versionInfo"] = describe["version"]
-        if describe.get("supplier"):
-            pkg["supplier"] = describe["supplier"]
         external_refs = []
         if describe.get("purl"):
             external_refs.append(

@@ -35,7 +35,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from .generator import dumps_spdx
+from .generator import _now_iso, bump_sbom_version_comment, dumps_spdx
 from .tagvalue import dumps_tag_value, retarget_external_refs
 
 
@@ -145,6 +145,8 @@ def rehash_sboms(
     ns_sha1_tagvalue: dict[str, str] = {}
 
     for path, doc in _topo_order(by_ns):
+        changed = False
+
         # a) 成果物パッケージのチェックサムを署名済みバイナリへ更新
         for pkg in doc.get("packages", []):
             filename = pkg.get("packageFileName")
@@ -155,8 +157,10 @@ def rehash_sboms(
                 summary["unmatched_artifacts"].append(filename)
                 continue
             for checksum in pkg["checksums"]:
-                if checksum["algorithm"] in new:
-                    checksum["checksumValue"] = new[checksum["algorithm"]]
+                algorithm = checksum["algorithm"]
+                if algorithm in new and checksum["checksumValue"] != new[algorithm]:
+                    checksum["checksumValue"] = new[algorithm]
+                    changed = True
             summary["rehashed_artifacts"].append(filename)
 
         # b) ローカルドキュメントへの ExternalDocumentRef SHA1 を更新
@@ -167,6 +171,15 @@ def rehash_sboms(
                 if ref["checksum"]["checksumValue"] != ns_sha1[target_ns]:
                     ref["checksum"]["checksumValue"] = ns_sha1[target_ns]
                     summary["updated_refs"] += 1
+                    changed = True
+
+        # c) 内容が変わったドキュメントは SBOM バージョン (patch) を上げ、
+        #    タイムスタンプを最終更新日時へ更新する (2026年版SBOM最小要素)。
+        #    変わらなかったドキュメントには触れない (冪等性の維持)
+        if changed:
+            creation = doc.setdefault("creationInfo", {})
+            creation["comment"] = bump_sbom_version_comment(creation.get("comment"))
+            creation["created"] = _now_iso()
 
         # 書き出してこのドキュメントのファイル SHA1 を形式ごとに確定
         namespace = doc["documentNamespace"]
