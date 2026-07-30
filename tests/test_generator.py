@@ -23,7 +23,7 @@ def make_fake_binary(bin_dir: Path, filename: str) -> Path:
 
 
 @pytest.fixture
-def manifest(tmp_path, qt_sbom_dir, vendor_sbom_file):
+def manifest(tmp_path, qt_sbom_dir, vendor_sbom_file, dynlib_sbom_file):
     """実プロジェクト構成を模したビルドマニフェスト (CMake の file(GENERATE) 出力相当)"""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -116,6 +116,7 @@ def manifest(tmp_path, qt_sbom_dir, vendor_sbom_file):
                     "gui2lib",
                     "Vendorlib::vendorlib",
                 ],
+                "runtime_deps": ["Dynlib::dynlib"],
             },
             {
                 "name": "service",
@@ -127,7 +128,8 @@ def manifest(tmp_path, qt_sbom_dir, vendor_sbom_file):
             },
         ],
         "externals": {
-            "Vendorlib::vendorlib": {"spdx_document": str(vendor_sbom_file)}
+            "Vendorlib::vendorlib": {"spdx_document": str(vendor_sbom_file)},
+            "Dynlib::dynlib": {"spdx_document": str(dynlib_sbom_file)},
         },
         "licenses": [
             {
@@ -347,6 +349,80 @@ class TestVendorRelations:
         ) in links
 
 
+class TestRuntimeDependencies:
+    """LoadLibrary 等で実行時に動的ロードされる受領ライブラリ (DLL + ヘッダのみ
+    受領・.lib 無し) はリンクグラフに現れないため、manifest の runtime_deps で
+    明示宣言される。受領 SBOM への ExternalDocumentRef + DYNAMIC_LINK を張り、
+    リンク時依存と区別できるよう Relationship に comment を付ける。"""
+
+    def test_app2_references_runtime_loaded_dynlib(self, generated, dynlib_sbom_file):
+        doc = load_doc(generated, "app2-2.0.0.spdx.json")
+
+        refs = external_refs_of(doc)
+        assert "DocumentRef-dynlib" in refs
+        ref = refs["DocumentRef-dynlib"]
+        assert ref["spdxDocument"] == (
+            "https://dynvendor.example.net/spdxdocs/"
+            "dynlib-0.5.0-66666666-7777-8888-9999-aaaaaaaaaaaa"
+        )
+        assert ref["checksum"]["checksumValue"] == sha1_of(dynlib_sbom_file)
+
+    def test_runtime_dep_is_dynamic_link_with_comment(self, generated):
+        doc = load_doc(generated, "app2-2.0.0.spdx.json")
+        rels = [
+            r
+            for r in doc["relationships"]
+            if r["relatedSpdxElement"] == "DocumentRef-dynlib:SPDXRef-Package-dynlib"
+        ]
+        assert len(rels) == 1
+        rel = rels[0]
+        assert rel["spdxElementId"] == "SPDXRef-Package-app2"
+        assert rel["relationshipType"] == "DYNAMIC_LINK"
+        # リンク時依存との区別は RelationshipComment で表現する
+        assert "LoadLibrary" in rel["comment"]
+
+    def test_linked_deps_have_no_comment(self, generated):
+        # 従来のリンク時依存 (vendorlib) には comment を付けない
+        doc = load_doc(generated, "app2-2.0.0.spdx.json")
+        rels = [
+            r
+            for r in doc["relationships"]
+            if r["relatedSpdxElement"]
+            == "DocumentRef-vendorlib:SPDXRef-Package-vendorlib"
+        ]
+        assert len(rels) == 1
+        assert "comment" not in rels[0]
+
+    def test_only_declaring_target_references_dynlib(self, generated):
+        for doc_name in ["app1-1.0.0.spdx.json", "corelib-1.2.0.spdx.json"]:
+            refs = external_refs_of(load_doc(generated, doc_name))
+            assert "DocumentRef-dynlib" not in refs, doc_name
+
+    def test_product_closure_includes_runtime_deps(self, generated, dynlib_sbom_file):
+        # 製品 SBOM の推移的閉包にも runtime_deps が含まれる
+        doc = load_doc(generated, "product-app2-1.0.0.spdx.json")
+        refs = external_refs_of(doc)
+        assert "DocumentRef-dynlib" in refs
+        assert refs["DocumentRef-dynlib"]["checksum"]["checksumValue"] == sha1_of(
+            dynlib_sbom_file
+        )
+        depends = relationships_of(doc, "DEPENDS_ON")
+        assert (
+            "SPDXRef-Package-product-app2",
+            "DocumentRef-dynlib:SPDXRef-Package-dynlib",
+        ) in depends
+
+        # app2 を含まない製品には現れない
+        refs_app1 = external_refs_of(load_doc(generated, "product-app1-1.0.0.spdx.json"))
+        assert "DocumentRef-dynlib" not in refs_app1
+
+    def test_unknown_runtime_dep_is_an_error(self, manifest, tmp_path):
+        app2 = next(t for t in manifest["targets"] if t["name"] == "app2")
+        app2["runtime_deps"] = ["Dynlib::dynlib", "Nonexistent::lib"]
+        with pytest.raises(ValueError, match="Nonexistent::lib"):
+            generate_sboms(manifest, tmp_path / "out")
+
+
 class TestProductDocuments:
     def test_product_app1_bundles_component_documents(self, generated, vendor_sbom_file):
         doc = load_doc(generated, "product-app1-1.0.0.spdx.json")
@@ -552,6 +628,23 @@ class TestTagValueOutput:
             json_refs["DocumentRef-vendorlib"]["checksum"]["checksumValue"]
             == sha1_of(vendor_sbom_file)
         )
+
+    def test_runtime_dep_in_tag_value_with_relationship_comment(
+        self, generated, dynlib_sbom_file
+    ):
+        lines = tag_value_lines(generated / "app2-2.0.0.spdx")
+        rel_line = (
+            "Relationship: SPDXRef-Package-app2 DYNAMIC_LINK "
+            "DocumentRef-dynlib:SPDXRef-Package-dynlib"
+        )
+        assert rel_line in lines
+        # RelationshipComment は直後の行に出る (spdx-tools のタグバリュー文法)
+        comment_line = lines[lines.index(rel_line) + 1]
+        assert comment_line.startswith("RelationshipComment:")
+        assert "LoadLibrary" in comment_line
+        # 受領 SBOM は JSON しか存在しない → 両形式で同じ SHA1
+        tv_refs = tag_value_external_refs(generated / "app2-2.0.0.spdx")
+        assert tv_refs["DocumentRef-dynlib"][1] == sha1_of(dynlib_sbom_file)
 
     def test_custom_license_embedded_in_tag_value(self, generated):
         text = (generated / "corelib-1.2.0.spdx").read_text(encoding="utf-8")

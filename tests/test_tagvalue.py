@@ -85,6 +85,13 @@ DOC = {
             "relationshipType": "STATIC_LINK",
             "relatedSpdxElement": "SPDXRef-Package-SQLite",
         },
+        {
+            # LoadLibrary による実行時ロード — comment でリンク時依存と区別する
+            "spdxElementId": "SPDXRef-Package-corelib",
+            "relationshipType": "DYNAMIC_LINK",
+            "relatedSpdxElement": "DocumentRef-qtbase:SPDXRef-Package-qtbase-Gui",
+            "comment": "Loaded at runtime via LoadLibrary; not import-linked.",
+        },
     ],
     "hasExtractedLicensingInfos": [
         {
@@ -205,6 +212,23 @@ class TestRelationships:
         ]:
             assert expected in lines(text)
 
+    def test_relationship_comment_follows_relationship(self, text):
+        # comment 付き Relationship は直後に RelationshipComment 行が出る
+        rel = (
+            "Relationship: SPDXRef-Package-corelib DYNAMIC_LINK "
+            "DocumentRef-qtbase:SPDXRef-Package-qtbase-Gui"
+        )
+        ls = lines(text)
+        assert ls[index_of(text, rel) + 1] == (
+            "RelationshipComment: Loaded at runtime via LoadLibrary; "
+            "not import-linked."
+        )
+
+    def test_relationship_without_comment_has_no_comment_line(self, text):
+        rel = "Relationship: SPDXRef-Package-corelib STATIC_LINK SPDXRef-Package-SQLite"
+        ls = lines(text)
+        assert not ls[index_of(text, rel) + 1].startswith("RelationshipComment:")
+
 
 class TestExtractedLicensingInfo:
     def test_multiline_text_uses_text_block(self, text):
@@ -279,3 +303,20 @@ class TestSpdxToolsRoundTrip:
         ref = document.creation_info.external_document_refs[0]
         assert ref.document_ref_id == "DocumentRef-qtbase"
         assert ref.checksum.value == "a" * 40
+
+    def test_round_trip_preserves_relationship_comment(self, text, tmp_path):
+        from spdx_tools.spdx.parser.parse_anything import parse_file
+
+        path = tmp_path / "corelib-1.2.0.spdx"
+        path.write_text(text, encoding="utf-8")
+        document = parse_file(str(path))
+
+        runtime = next(
+            r
+            for r in document.relationships
+            if r.related_spdx_element_id
+            == "DocumentRef-qtbase:SPDXRef-Package-qtbase-Gui"
+        )
+        assert runtime.comment == (
+            "Loaded at runtime via LoadLibrary; not import-linked."
+        )

@@ -25,3 +25,9 @@ def qt_sbom_dir() -> Path:
 @pytest.fixture
 def vendor_sbom_file() -> Path:
     return FIXTURES / "vendorlib-1.2.3.spdx.json"
+
+
+@pytest.fixture
+def dynlib_sbom_file() -> Path:
+    # LoadLibrary で実行時ロードされる受領ライブラリ (lib 無し・リンクしない) の SBOM
+    return FIXTURES / "dynlib-0.5.0.spdx.json"
