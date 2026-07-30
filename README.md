@@ -15,6 +15,7 @@ Relation、CI 自動化(Jenkinsfile)のすべてを検証済み。
 | 生成方式 | 自作 CMake モジュール + Python(標準ライブラリのみ) | パッケージマネージャ不使用の C++ ビルドで成果物 SBOM を生成できる既製ツールが存在しない(sbom-tool/cdxgen/Syft いずれも不適)。必要な情報はすべて CMake が保持している |
 | Qt との Relation | Qt 同梱のタグバリュー `.spdx` をパースし、`Qt6::Core` 等を PackageName 照合で SPDXID に解決 | SPDXID の命名規則(`qt-module-`)は Qt 内部実装のため主キーにしない。SHA1 は生成のたびに実ファイルから計算(自分の出力形式に合わせて Qt の `.spdx` / `.spdx.json` を選ぶ) |
 | 受領 SBOM | IMPORTED ターゲットの `SBOM_SPDX_DOCUMENT` プロパティで紐付け | ライブラリの Config.cmake が受領 SBOM の場所を知っている、が自然なモデル |
+| 実行時ロード (LoadLibrary) の受領ライブラリ | `sbom_add_runtime_dependency` で明示宣言 | DLL + ヘッダのみ受領 (.lib 無し) だとリンクグラフに現れず `LINK_LIBRARIES` 走査で拾えない。`DYNAMIC_LINK` + `RelationshipComment` でリンク時依存と区別する |
 
 ## 生成される SBOM
 
@@ -27,7 +28,7 @@ build/sbom/
 ├── gui1lib-2.0.1.spdx{,.json}
 ├── gui2lib-2.1.0.spdx{,.json}   #   Core5Compat → qt5compat ドキュメントを参照
 ├── app1-1.0.0.spdx{,.json}      #   Qt / corelib / gui1lib / vendorlib を参照
-├── app2-2.0.0.spdx{,.json}
+├── app2-2.0.0.spdx{,.json}      #   実行時ロード (LoadLibrary) の dynlib も参照
 ├── service-0.9.0.spdx{,.json}   #   Qt 非依存 (SQLite 静的リンクのみ)
 ├── product-app1-1.0.0.spdx{,.json}  # 製品 (用途による組み合わせ) 単位のバンドル
 ├── product-app2-1.0.0.spdx{,.json}
@@ -52,10 +53,14 @@ SPDXRef-Package-app1 DYNAMIC_LINK DocumentRef-qtbase:SPDXRef-Package-qtbase-qt-m
 SPDXRef-Package-app1 DYNAMIC_LINK DocumentRef-corelib:SPDXRef-Package-corelib
 SPDXRef-Package-app1 DYNAMIC_LINK DocumentRef-vendorlib:SPDXRef-Package-vendorlib
 SPDXRef-Package-corelib STATIC_LINK SPDXRef-Package-SQLite      (corelib 側ドキュメント)
+SPDXRef-Package-app2 DYNAMIC_LINK DocumentRef-dynlib:SPDXRef-Package-dynlib   (app2 側ドキュメント)
+  + RelationshipComment: Loaded at runtime via LoadLibrary; not import-linked.
 ```
 
 - 動的リンク = `DYNAMIC_LINK` + `ExternalDocumentRef`(参照先ドキュメントの SHA1 付き)
 - 静的リンク (SQLite) = 成果物ではないため、リンク元ドキュメントへの Package 埋め込み + `STATIC_LINK`
+- 実行時ロード (dynlib) = `DYNAMIC_LINK` + `ExternalDocumentRef` に加え、リンク時依存と
+  区別する `RelationshipComment` 付き(製品 SBOM の推移的閉包にも含まれる)
 - 記録するのは各ターゲットの**直接依存のみ**。推移的依存は SBOM の連鎖で辿る
 
 ## 使い方
@@ -81,6 +86,36 @@ endif()
 `externalRefs` (それぞれ `purl` / `cpe23Type`) として埋め込まれる。
 受領バイナリには Config.cmake で `SBOM_SPDX_DOCUMENT` プロパティを設定
 ([vendorlib/cmake/VendorlibConfig.cmake](vendorlib/cmake/VendorlibConfig.cmake) 参照)。
+
+### 実行時ロード (LoadLibrary) の受領ライブラリ
+
+DLL とヘッダだけを受領し (.lib 無し)、リンクせず `LoadLibrary` +
+`GetProcAddress` で使うライブラリは `LINK_LIBRARIES` に現れないため、
+利用側ターゲットで明示的に宣言する:
+
+```cmake
+find_package(Dynlib REQUIRED)               # INTERFACE IMPORTED (ヘッダ + SBOM_SPDX_DOCUMENT)
+target_link_libraries(app2 PRIVATE Dynlib::dynlib)   # include パスの伝播のみ
+
+if(COMMAND sbom_add_runtime_dependency)
+    sbom_add_runtime_dependency(app2 TARGETS Dynlib::dynlib)
+endif()
+```
+
+Config パッケージが無く `target_include_directories` でヘッダを直接参照する
+だけの受領形態では、受領 SBOM のパスを直接指定する:
+
+```cmake
+sbom_add_runtime_dependency(app2
+    SPDX_DOCUMENTS "${CMAKE_SOURCE_DIR}/dynlib/sbom/dynlib-0.5.0.spdx.json")
+```
+
+どちらも受領 SBOM への `ExternalDocumentRef` + `DYNAMIC_LINK` になり、リンク時
+依存と区別できるよう `RelationshipComment`(Loaded at runtime via LoadLibrary)が
+付く。ヘッダ取り込みのため `target_link_libraries` していても links 側からは
+除外され、二重参照にならない
+([dynlib/cmake/DynlibConfig.cmake](dynlib/cmake/DynlibConfig.cmake) /
+[app2/CMakeLists.txt](app2/CMakeLists.txt) 参照)。
 
 ### トップレベル(スーパービルド)
 
@@ -181,7 +216,9 @@ scripts/rehash_sbom.py   署名後のハッシュ更新 CLI (署名サーバ)
 scripts/verify_sbom.py   相互参照整合性の検証 CLI
 tests/                   pytest (実機 Qt インストールへの統合テスト含む)
 corelib, gui1lib, ...    「別リポジトリ」を模したサンプルプロジェクト群
-vendorlib/               受領バイナリ + 受領 SBOM の模擬
+vendorlib/               受領バイナリ + 受領 SBOM の模擬 (リンクして使用)
+dynlib/                  受領バイナリ + 受領 SBOM の模擬 (DLL + ヘッダのみ・
+                         .lib 無し・LoadLibrary で実行時ロード)
 ```
 
 ## 制約・今後の課題
