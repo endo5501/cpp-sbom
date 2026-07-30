@@ -19,6 +19,9 @@ list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake)
 # 受領ライブラリ (vendorlib) の Config パッケージ
 set(Vendorlib_DIR ${CMAKE_CURRENT_SOURCE_DIR}/vendorlib/cmake)
 
+# 受領ライブラリ (dynlib: DLL + ヘッダのみ・LoadLibrary で実行時ロード) の Config パッケージ
+set(Dynlib_DIR ${CMAKE_CURRENT_SOURCE_DIR}/dynlib/cmake)
+
 # SBOM 生成モジュール
 include(Sbom)
 

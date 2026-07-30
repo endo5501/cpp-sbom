@@ -15,6 +15,14 @@
 #                                      受領バイナリに受領 SBOM を紐付け
 #                                      (Config.cmake 側で SBOM_SPDX_DOCUMENT
 #                                       プロパティを設定してもよい)
+#   sbom_add_runtime_dependency(<tgt> [TARGETS <imported-tgts...>]
+#                                     [SPDX_DOCUMENTS <paths...>])
+#                                      LoadLibrary 等で実行時ロードされる受領
+#                                      ライブラリ (リンクグラフに現れない) を
+#                                      宣言する。TARGETS は SBOM_SPDX_DOCUMENT
+#                                      プロパティ付きターゲット、SPDX_DOCUMENTS
+#                                      は受領 SBOM のパス直接指定。受領 SBOM への
+#                                      DYNAMIC_LINK (RelationshipComment 付き) になる
 # 使い方 (トップレベル):
 #   sbom_define_license(ID LicenseRef-MyCompany-Proprietary
 #       [NAME <表示名>] TEXT <本文> | TEXT_FILE <パス>)
@@ -117,6 +125,55 @@ function(sbom_declare_external target)
     endif()
     set_target_properties(${target} PROPERTIES
         SBOM_SPDX_DOCUMENT "${ARG_SPDX_DOCUMENT}")
+endfunction()
+
+# リンクグラフに現れない実行時ロード (LoadLibrary) の受領ライブラリを宣言する。
+# DLL とヘッダだけを受領し .lib が無い場合、利用側はリンクせず LoadLibrary で
+# ロードするため、sbom_add_target の LINK_LIBRARIES 走査では受領 SBOM に
+# 紐付かない — ここで明示宣言する。
+#   TARGETS        SBOM_SPDX_DOCUMENT プロパティ付きターゲット
+#                  (Config.cmake が定義する INTERFACE IMPORTED 等)
+#   SPDX_DOCUMENTS 受領 SBOM (SPDX 2.x JSON) のパス直接指定
+#                  (ヘッダを target_include_directories で参照するだけで
+#                   ターゲットが存在しない受領形態向け)
+# どちらも受領 SBOM への ExternalDocumentRef + DYNAMIC_LINK
+# (実行時ロードを示す RelationshipComment 付き) になる。
+function(sbom_add_runtime_dependency target)
+    cmake_parse_arguments(PARSE_ARGV 1 ARG "" "" "TARGETS;SPDX_DOCUMENTS")
+    if(NOT ARG_TARGETS AND NOT ARG_SPDX_DOCUMENTS)
+        message(FATAL_ERROR
+            "sbom_add_runtime_dependency: TARGETS or SPDX_DOCUMENTS is required")
+    endif()
+    if(NOT TARGET ${target})
+        message(FATAL_ERROR
+            "sbom_add_runtime_dependency: no such target '${target}'")
+    endif()
+    foreach(_dep IN LISTS ARG_TARGETS)
+        if(NOT TARGET ${_dep})
+            message(FATAL_ERROR
+                "sbom_add_runtime_dependency: no such target '${_dep}'")
+        endif()
+        get_target_property(_ext_doc ${_dep} SBOM_SPDX_DOCUMENT)
+        if(NOT _ext_doc)
+            message(FATAL_ERROR
+                "sbom_add_runtime_dependency: target '${_dep}' has no "
+                "SBOM_SPDX_DOCUMENT property (set it in its Config.cmake or "
+                "with sbom_declare_external)")
+        endif()
+        set_property(GLOBAL APPEND PROPERTY SBOM_EXTERNALS "${_dep}|${_ext_doc}")
+        set_property(TARGET ${target} APPEND PROPERTY SBOM_RUNTIME_DEPS "${_dep}")
+    endforeach()
+    foreach(_doc IN LISTS ARG_SPDX_DOCUMENTS)
+        if(NOT EXISTS "${_doc}")
+            message(FATAL_ERROR
+                "sbom_add_runtime_dependency: SPDX document not found: ${_doc}")
+        endif()
+        # externals のキーは manifest 内で一意ならよい — ファイル名を使う
+        # (SBOM 上の名前は受領 SBOM の documentDescribes から解決される)
+        get_filename_component(_name "${_doc}" NAME)
+        set_property(GLOBAL APPEND PROPERTY SBOM_EXTERNALS "${_name}|${_doc}")
+        set_property(TARGET ${target} APPEND PROPERTY SBOM_RUNTIME_DEPS "${_name}")
+    endforeach()
 endfunction()
 
 # 独自ライセンス (LicenseRef-*) を定義する。プロプライエタリライセンス等、
@@ -244,6 +301,19 @@ function(sbom_finalize)
             set(_links "")
         endif()
 
+        # 実行時ロード (LoadLibrary) の依存 — ヘッダ取り込みのため
+        # target_link_libraries されていてもリンク時依存ではないので
+        # links から除外し、runtime_deps として別枠で記録する
+        get_target_property(_runtime_deps ${_tgt} SBOM_RUNTIME_DEPS)
+        set(_runtime_field "")
+        if(_runtime_deps)
+            if(_links)
+                list(REMOVE_ITEM _links ${_runtime_deps})
+            endif()
+            _sbom_json_string_list(_runtime_json ${_runtime_deps})
+            set(_runtime_field "      \"runtime_deps\": [${_runtime_json}],\n")
+        endif()
+
         _sbom_json_string_list(_links_json ${_links})
 
         if(_type STREQUAL "STATIC_LIBRARY")
@@ -310,6 +380,7 @@ function(sbom_finalize)
                 "      \"repo\": \"${_repo}\",\n"
                 "      \"version\": \"${_version}\",\n"
                 "${_license_fields}"
+                "${_runtime_field}"
                 "      \"file\": \"$<TARGET_FILE:${_tgt}>\",\n"
                 "      \"links\": [${_links_json}]\n"
                 "    },\n")
