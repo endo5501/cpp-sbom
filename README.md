@@ -57,6 +57,15 @@ SPDXRef-Package-app2 DYNAMIC_LINK DocumentRef-dynlib:SPDXRef-Package-dynlib   (a
   + RelationshipComment: Loaded at runtime via LoadLibrary; not import-linked.
 ```
 
+各ドキュメントの `creationInfo.comment`(タグバリューでは `CreatorComment`)には、
+2026年版 SBOM 最小要素の「SBOM生成コンテキスト」「SBOMバージョン」を機械可読な
+行で記録する(SPDX 2.3 に専用フィールドが無いため):
+
+```
+SBOM-Version: 1.0.0                  # 初版は 1.0.0。rehash で内容が変わると patch が上がる
+SBOM-Generation-Context: build       # CMake のリンクグラフから生成 = ビルド時
+```
+
 - 動的リンク = `DYNAMIC_LINK` + `ExternalDocumentRef`(参照先ドキュメントの SHA1 付き)
 - 静的リンク (SQLite) = 成果物ではないため、リンク元ドキュメントへの Package 埋め込み + `STATIC_LINK`
 - 実行時ロード (dynlib) = `DYNAMIC_LINK` + `ExternalDocumentRef` に加え、リンク時依存と
@@ -168,6 +177,10 @@ signtool sign /fd SHA256 /n "Example Corp" /tr http://timestamp... /td SHA256 ^
 python scripts\rehash_sbom.py --sbom-dir build\sbom --artifact-dir build\bin
 ```
 
+rehash はチェックサムの書き換え = SBOM データの変更なので、内容が変わった
+ドキュメントの `SBOM-Version` の patch を上げ(1.0.0 → 1.0.1)、`created` を
+最終更新日時へ更新する。変わらなかったドキュメントはバイト一致のまま(冪等)。
+
 `rehash_sbom.py` が必要とする入力は **`build/sbom/` 一式(両形式)と署名済み
 バイナリだけ**。Qt SBOM・vendor SBOM・ビルドマニフェストは署名サーバに配布しなくて
 よい。成果物ハッシュを更新すると SBOM ファイル自体の SHA1 が変わるため、それを
@@ -221,9 +234,47 @@ dynlib/                  受領バイナリ + 受領 SBOM の模擬 (DLL + ヘ�
                          .lib 無し・LoadLibrary で実行時ロード)
 ```
 
+## 2026年版 SBOM 最小要素への対応
+
+CISA・NSA・FBI・経産省など各国機関共同の「2026 ソフトウェア部品表(SBOM)の
+最小要素」(2026-07-29 公表) に対する本ツールの対応状況:
+
+| 要素 | 対応 |
+|---|---|
+| SBOM作成主体 / ツール名・バージョン | `creators`(`Organization:` + `Tool: cpp-sbom-generator-x.y.z`) |
+| フォーマット名・バージョン | `spdxVersion: SPDX-2.3` |
+| SBOMタイムスタンプ | `created`(UTC、RFC 9557 準拠形式)。rehash で内容が変わると更新 |
+| SBOM生成コンテキスト / SBOMバージョン | `creationInfo.comment` の `SBOM-Generation-Context` / `SBOM-Version` 行(上記) |
+| コンポーネント名・バージョン・提供主体 | Package の `name` / `versionInfo` / `supplier`(不明時は `NOASSERTION` を明示) |
+| ハッシュ値・アルゴリズム | 成果物に SHA1 + SHA256(IANA 名)。署名後は rehash で実ファイルに一致させる |
+| 識別子 | 自社成果物 = DocumentNamespace + SPDXID。OSS = PURL / CPE(`sbom_describe_package`) |
+| ライセンス | `licenseConcluded/Declared` + 独自ライセンスは `hasExtractedLicensingInfos` で本文埋め込み |
+| 依存関係 / カバレッジ | 直接依存 + SBOM 連鎖(下記「カバレッジの範囲」) |
+| 機械処理可能なデータ | SPDX 2.3 の JSON + タグバリュー両形式 |
+| SBOM作成主体の署名 | **本ツールの範囲外**(下記) |
+
+### SBOM作成主体の署名(範囲外)
+
+SBOM 文書自体のデジタル署名は本ツールでは生成しない。SPDX 2.3 には署名を
+格納するフィールドが無いため、**rehash 後に署名サーバでデタッチド署名を付与する**
+運用を別途行うこと(例: CMS 署名や sigstore/cosign。署名対象は `build/sbom/`
+一式)。順序が重要 — rehash は SBOM ファイルの内容を書き換えるため、署名は
+必ず rehash の後に行う。
+
+### カバレッジの範囲(意図的な範囲決定)
+
+- 対象: 自社成果物 (EXE/DLL)、静的リンクされる OSS、Qt モジュール、受領
+  バイナリ(リンク時・実行時ロードとも)。推移的依存は SBOM の連鎖で辿る。
+- **対象外(意図的)**: Qt の Private モジュール・プラグイン (platforms 等)・
+  MSVC ランタイム・OS DLL。これらは自社の選定物ではなく実行環境側の構成要素
+  として扱う。受領者にはこの範囲決定を本節の形で開示する。
+- リンク方式のカバレッジは「受領者が参照先すべてにアクセスできること」が条件
+  (2026年版最小要素)。**配布時は `build/sbom/` 一式に加え、参照している
+  Qt 同梱 SBOM・受領 SBOM も同梱するか、入手手段を保証すること。**
+
 ## 制約・今後の課題
 
-- Qt の Private モジュール・プラグイン (platforms 等)・MSVC ランタイム・OS DLL は対象外
+- Qt の Private モジュール・プラグイン (platforms 等)・MSVC ランタイム・OS DLL は対象外(意図的な範囲決定 — 上記「カバレッジの範囲」)
 - `LINK_LIBRARIES` のジェネレータ式は解決しない(通常のターゲット名リンクのみ)
 - ninja 単一コンフィグ前提(Multi-Config を使う場合はマニフェストの per-config 化が必要)
 - コード署名する場合は署名後に SBOM のハッシュを更新すること(`rehash_sbom.py`。上記「コード署名する場合」参照)
