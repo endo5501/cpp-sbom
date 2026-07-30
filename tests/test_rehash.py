@@ -283,6 +283,79 @@ class TestTagValueRehash:
         assert refs["DocumentRef-app1"][1] == sha1_of(sign_dir / "app1-1.0.0.spdx")
 
 
+class TestSbomVersionAndTimestamp:
+    """2026年版SBOM最小要素: SBOM データを変更したら SBOM バージョンを更新し、
+    タイムスタンプ (最終更新日時) も新しくする。
+
+    rehash はチェックサムの書き換え = データ変更なので、実際に内容が変わった
+    ドキュメントの SBOM-Version (creationInfo.comment 内) の patch を上げ、
+    created を更新する。変わらなかったドキュメントはバイト一致のまま (冪等)。
+    """
+
+    def test_modified_doc_bumps_patch_version(self, generated, artifact_dir):
+        sign_all_binaries(artifact_dir)
+        rehash_sboms(generated, artifact_dir)
+        # 成果物ハッシュが変わった repo ドキュメントも、参照 SHA1 が変わった
+        # 製品ドキュメントも 1.0.0 → 1.0.1
+        for name in ["app1-1.0.0.spdx.json", "product-app1-1.0.0.spdx.json"]:
+            comment = load_doc(generated, name)["creationInfo"]["comment"]
+            assert "SBOM-Version: 1.0.1" in comment.splitlines(), name
+
+    def test_generation_context_preserved(self, generated, artifact_dir):
+        sign_all_binaries(artifact_dir)
+        rehash_sboms(generated, artifact_dir)
+        comment = load_doc(generated, "app1-1.0.0.spdx.json")["creationInfo"][
+            "comment"
+        ]
+        assert "SBOM-Generation-Context: build" in comment.splitlines()
+
+    def test_modified_doc_gets_new_timestamp(
+        self, generated, artifact_dir, monkeypatch
+    ):
+        import sbomgen.rehash as rehash_mod
+
+        monkeypatch.setattr(
+            rehash_mod, "_now_iso", lambda: "2099-01-01T00:00:00Z"
+        )
+        sign_all_binaries(artifact_dir)
+        rehash_sboms(generated, artifact_dir)
+        doc = load_doc(generated, "app1-1.0.0.spdx.json")
+        assert doc["creationInfo"]["created"] == "2099-01-01T00:00:00Z"
+
+    def test_second_rehash_does_not_bump_again(self, generated, artifact_dir):
+        sign_all_binaries(artifact_dir)
+        rehash_sboms(generated, artifact_dir)
+        rehash_sboms(generated, artifact_dir)
+        comment = load_doc(generated, "app1-1.0.0.spdx.json")["creationInfo"][
+            "comment"
+        ]
+        assert "SBOM-Version: 1.0.1" in comment.splitlines()
+        assert "SBOM-Version: 1.0.2" not in comment.splitlines()
+
+    def test_tag_value_creator_comment_updated(self, generated, artifact_dir):
+        sign_all_binaries(artifact_dir)
+        rehash_sboms(generated, artifact_dir)
+        text = (generated / "app1-1.0.0.spdx").read_text(encoding="utf-8")
+        assert "SBOM-Version: 1.0.1" in text
+
+    def test_doc_without_version_line_gets_1_0_1(self, generated, artifact_dir):
+        # 旧版の生成器で作られた SBOM (comment なし) を署名サーバが受け取った
+        # 場合でも、変更したドキュメントには 1.0.0 からの patch として 1.0.1 を付ける
+        for f in generated.glob("*.spdx.json"):
+            doc = json.loads(f.read_text(encoding="utf-8"))
+            doc["creationInfo"].pop("comment", None)
+            f.write_text(
+                json.dumps(doc, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+        sign_all_binaries(artifact_dir)
+        rehash_sboms(generated, artifact_dir)
+        comment = load_doc(generated, "app1-1.0.0.spdx.json")["creationInfo"][
+            "comment"
+        ]
+        assert "SBOM-Version: 1.0.1" in comment.splitlines()
+
+
 class TestIdempotenceAndValidity:
     def test_rehash_is_idempotent(self, generated, artifact_dir):
         sign_all_binaries(artifact_dir)

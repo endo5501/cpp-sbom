@@ -503,6 +503,50 @@ class TestLicenseAndCopyright:
         )
 
 
+class TestSbomMetadata:
+    """2026年版SBOM最小要素: SBOM生成コンテキストと SBOM バージョン。
+
+    SPDX 2.3 には専用フィールドが無いため、creationInfo.comment
+    (タグバリューでは CreatorComment) に機械可読な key: value 行で記録する。
+    本ツールは CMake のリンクグラフ (ビルド時情報) から生成するため、
+    生成コンテキストは常に "build"。
+    """
+
+    def test_generation_context_is_build(self, generated):
+        for name in ["corelib-1.2.0.spdx.json", "product-app1-1.0.0.spdx.json"]:
+            doc = load_doc(generated, name)
+            comment = doc["creationInfo"]["comment"]
+            assert "SBOM-Generation-Context: build" in comment.splitlines(), name
+
+    def test_initial_sbom_version_is_1_0_0(self, generated):
+        # 最小要素: 本要素に従う SBOM のメジャーバージョンは 1。初版は 1.0.0
+        for name in ["corelib-1.2.0.spdx.json", "product-app1-1.0.0.spdx.json"]:
+            doc = load_doc(generated, name)
+            comment = doc["creationInfo"]["comment"]
+            assert "SBOM-Version: 1.0.0" in comment.splitlines(), name
+
+    def test_creator_comment_in_tag_value(self, generated):
+        text = (generated / "corelib-1.2.0.spdx").read_text(encoding="utf-8")
+        assert "CreatorComment:" in text
+        assert "SBOM-Version: 1.0.0" in text
+        assert "SBOM-Generation-Context: build" in text
+
+
+class TestSupplierUnknownIsExplicit:
+    """2026年版SBOM最小要素: 提供主体が不明な場合はフィールドを省略せず、
+    来歴不明であることを明示する (NOASSERTION)"""
+
+    def test_describe_without_supplier_is_noassertion(self, manifest, tmp_path):
+        sqlite = next(t for t in manifest["targets"] if t["name"] == "sqlite")
+        del sqlite["describe"]["supplier"]
+        out = tmp_path / "out-nosupplier"
+        generate_sboms(manifest, out)
+        pkg = package_by_id(
+            load_doc(out, "corelib-1.2.0.spdx.json"), "SPDXRef-Package-SQLite"
+        )
+        assert pkg["supplier"] == "NOASSERTION"
+
+
 class TestNamespaceStability:
     def test_same_build_id_gives_same_namespace(self, manifest, tmp_path):
         out1 = tmp_path / "out1"
