@@ -157,5 +157,6 @@ def dumps_tag_value(doc: dict) -> str:
                 f"{rel['spdxElementId']} {rel['relationshipType']} "
                 f"{rel['relatedSpdxElement']}",
             )
+            _value(lines, "RelationshipComment", rel.get("comment"))
 
     return "\n".join(lines) + "\n"

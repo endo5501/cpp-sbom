@@ -9,6 +9,9 @@
         * 受領 SBOM (vendorlib)  -> ExternalDocumentRef + DYNAMIC_LINK
         * 他リポジトリの成果物   -> ExternalDocumentRef + DYNAMIC_LINK
         * 静的ライブラリ (SQLite)-> 埋め込み Package + STATIC_LINK
+      リンクグラフに現れない実行時ロード (LoadLibrary) の受領ライブラリは
+      ターゲットの runtime_deps として宣言され、受領 SBOM への
+      ExternalDocumentRef + DYNAMIC_LINK (RelationshipComment 付き) になる。
       記録するのは各ターゲットの直接依存のみ。
   - 製品単位ドキュメント <product>-<version>.spdx.json / .spdx
       構成リポジトリ/受領 SBOM を ExternalDocumentRef で束ね DEPENDS_ON を張る。
@@ -35,6 +38,12 @@ from .tagvalue import dumps_tag_value, retarget_external_refs
 
 TOOL_NAME = "cpp-sbom-generator"
 TOOL_VERSION = "0.1.0"
+
+# LoadLibrary 等で実行時ロードされる依存 (リンクグラフに現れない) に付ける
+# RelationshipComment — リンク時の DYNAMIC_LINK と区別できるようにする
+RUNTIME_LOAD_COMMENT = (
+    "Loaded at runtime via LoadLibrary; not import-linked."
+)
 
 _ARTIFACT_TYPES = {"EXECUTABLE", "SHARED_LIBRARY", "MODULE_LIBRARY"}
 
@@ -122,17 +131,20 @@ class _DocBuilder:
             self._package_ids.add(package["SPDXID"])
             self.packages.append(package)
 
-    def add_relationship(self, element: str, rel_type: str, related: str) -> None:
+    def add_relationship(
+        self, element: str, rel_type: str, related: str, comment: str | None = None
+    ) -> None:
         key = (element, rel_type, related)
         if key not in self._relationship_keys:
             self._relationship_keys.add(key)
-            self.relationships.append(
-                {
-                    "spdxElementId": element,
-                    "relationshipType": rel_type,
-                    "relatedSpdxElement": related,
-                }
-            )
+            relationship = {
+                "spdxElementId": element,
+                "relationshipType": rel_type,
+                "relatedSpdxElement": related,
+            }
+            if comment:
+                relationship["comment"] = comment
+            self.relationships.append(relationship)
 
     def add_external_ref(self, doc_ref_id: str, namespace: str, sha1: str) -> None:
         self.external_refs.setdefault(
@@ -396,6 +408,27 @@ class _Generator:
                     f"{doc_ref}:{_package_id(lt['name'])}",
                 )
 
+    def _add_runtime_dep(self, doc: _DocBuilder, from_pkg_id: str, name: str) -> None:
+        """LoadLibrary 等で実行時ロードされる受領ライブラリへの参照を張る。
+
+        リンクグラフに現れないため manifest の runtime_deps で明示宣言される。
+        受領 SBOM への ExternalDocumentRef + DYNAMIC_LINK を張り、リンク時
+        依存と区別できるよう RelationshipComment を付ける。
+        """
+        received = self.received.get(name)
+        if received is None:
+            raise ValueError(
+                f"runtime dependency '{name}' has no received SBOM "
+                f"(not found in manifest externals)"
+            )
+        doc.add_external_ref(received.doc_ref_id, received.namespace, received.sha1)
+        doc.add_relationship(
+            from_pkg_id,
+            "DYNAMIC_LINK",
+            f"{received.doc_ref_id}:{received.root_package_id}",
+            comment=RUNTIME_LOAD_COMMENT,
+        )
+
     def _embed_referenced_license_defs(self, doc: _DocBuilder) -> None:
         """ドキュメント内のパッケージが参照する LicenseRef-* の定義を埋め込む
         (SPDX 2.3 では LicenseRef を使うドキュメント内に定義が必要)"""
@@ -421,6 +454,8 @@ class _Generator:
             doc.add_relationship("SPDXRef-DOCUMENT", "DESCRIBES", pkg["SPDXID"])
             for link in target.get("links", []):
                 self._add_link(doc, pkg["SPDXID"], link, repo, visited_static=set())
+            for name in target.get("runtime_deps", []):
+                self._add_runtime_dep(doc, pkg["SPDXID"], name)
 
         self._embed_referenced_license_defs(doc)
         json_file, tagvalue_file = doc.write(
@@ -458,6 +493,7 @@ class _Generator:
             if t["type"] in _ARTIFACT_TYPES:
                 artifacts.append(t)
             queue.extend(t.get("links", []))
+            queue.extend(t.get("runtime_deps", []))
         return artifacts, received
 
     def _generate_product_doc(self, product: dict) -> list[Path]:
