@@ -33,6 +33,7 @@ def manifest(tmp_path, qt_sbom_dir, vendor_sbom_file, dynlib_sbom_file):
             ("corelib", "corelib.dll"),
             ("gui1lib", "gui1lib.dll"),
             ("gui2lib", "gui2lib.dll"),
+            ("pluginlib", "pluginlib.dll"),
             ("app1", "app1.exe"),
             ("app2", "app2.exe"),
             ("service", "service.exe"),
@@ -89,6 +90,17 @@ def manifest(tmp_path, qt_sbom_dir, vendor_sbom_file, dynlib_sbom_file):
                 "links": ["Qt6::Core", "Qt6::Widgets", "Qt6::Core5Compat"],
             },
             {
+                # 自前ビルドの DLL だが、リンクせず LoadLibrary で実行時ロードされる
+                # (repo 名は意図的に "app2" より辞書順で後 — 生成順が runtime_deps
+                #  を考慮したトポロジカル順であることを確かめる)
+                "name": "pluginlib",
+                "type": "SHARED_LIBRARY",
+                "repo": "pluginlib",
+                "version": "0.3.0",
+                "file": str(files["pluginlib"]),
+                "links": ["Qt6::Core"],
+            },
+            {
                 "name": "app1",
                 "type": "EXECUTABLE",
                 "repo": "app1",
@@ -116,7 +128,7 @@ def manifest(tmp_path, qt_sbom_dir, vendor_sbom_file, dynlib_sbom_file):
                     "gui2lib",
                     "Vendorlib::vendorlib",
                 ],
-                "runtime_deps": ["Dynlib::dynlib"],
+                "runtime_deps": ["Dynlib::dynlib", "pluginlib"],
             },
             {
                 "name": "service",
@@ -423,6 +435,105 @@ class TestRuntimeDependencies:
             generate_sboms(manifest, tmp_path / "out")
 
 
+class TestSelfBuiltRuntimeDependencies:
+    """自前ビルドの DLL (sbom_add_target で登録される成果物) を LoadLibrary で
+    実行時ロードするケース。受領 SBOM は無く、依存先の SBOM は本ツール自身が
+    生成するリポジトリドキュメント — そこへの ExternalDocumentRef + DYNAMIC_LINK
+    (RelationshipComment 付き) になる。同一リポジトリ内ならドキュメント内の
+    DYNAMIC_LINK になる。"""
+
+    def test_plugin_repo_document_is_generated(self, generated):
+        # 自前ビルドの plugin DLL は通常の成果物としてドキュメントを持つ
+        names = {p.name for p in generated.glob("*.spdx.json")}
+        assert "pluginlib-0.3.0.spdx.json" in names
+
+    def test_app2_references_self_built_plugin_document(self, generated):
+        # runtime_deps の自前ターゲットは、生成済みリポジトリドキュメントへの
+        # ExternalDocumentRef になる (SHA1 は生成されたファイル自体に対して計算 —
+        # repo 名が辞書順で後でも依存先が先に生成されている必要がある)
+        doc = load_doc(generated, "app2-2.0.0.spdx.json")
+        refs = external_refs_of(doc)
+        assert "DocumentRef-pluginlib" in refs
+        plugin_doc = load_doc(generated, "pluginlib-0.3.0.spdx.json")
+        ref = refs["DocumentRef-pluginlib"]
+        assert ref["spdxDocument"] == plugin_doc["documentNamespace"]
+        assert ref["checksum"]["checksumValue"] == sha1_of(
+            generated / "pluginlib-0.3.0.spdx.json"
+        )
+
+    def test_self_built_runtime_dep_is_dynamic_link_with_comment(self, generated):
+        doc = load_doc(generated, "app2-2.0.0.spdx.json")
+        rels = [
+            r
+            for r in doc["relationships"]
+            if r["relatedSpdxElement"]
+            == "DocumentRef-pluginlib:SPDXRef-Package-pluginlib"
+        ]
+        assert len(rels) == 1
+        rel = rels[0]
+        assert rel["spdxElementId"] == "SPDXRef-Package-app2"
+        assert rel["relationshipType"] == "DYNAMIC_LINK"
+        # リンク時依存との区別は受領ライブラリのときと同じ RelationshipComment
+        assert "LoadLibrary" in rel["comment"]
+
+    def test_same_repo_runtime_dep_is_internal_dynamic_link(self, manifest, tmp_path):
+        # 同一リポジトリ内の DLL を実行時ロードする場合は ExternalDocumentRef
+        # ではなくドキュメント内 DYNAMIC_LINK (comment 付き) になる
+        bin_dir = Path(manifest["targets"][1]["file"]).parent
+        helper = make_fake_binary(bin_dir, "app2helper.dll")
+        manifest["targets"].append(
+            {
+                "name": "app2helper",
+                "type": "SHARED_LIBRARY",
+                "repo": "app2",
+                "version": "2.0.0",
+                "file": str(helper),
+                "links": [],
+            }
+        )
+        app2 = next(t for t in manifest["targets"] if t["name"] == "app2")
+        app2["runtime_deps"] = app2["runtime_deps"] + ["app2helper"]
+        out = tmp_path / "out-samerepo"
+        generate_sboms(manifest, out)
+
+        doc = load_doc(out, "app2-2.0.0.spdx.json")
+        assert "DocumentRef-app2helper" not in external_refs_of(doc)
+        rels = [
+            r
+            for r in doc["relationships"]
+            if r["relatedSpdxElement"] == "SPDXRef-Package-app2helper"
+            and r["spdxElementId"] == "SPDXRef-Package-app2"
+        ]
+        assert len(rels) == 1
+        assert rels[0]["relationshipType"] == "DYNAMIC_LINK"
+        assert "LoadLibrary" in rels[0]["comment"]
+
+    def test_product_closure_includes_self_built_runtime_dep(self, generated):
+        # 製品 SBOM の推移的閉包にも自前ビルドの実行時ロード先が含まれる
+        doc = load_doc(generated, "product-app2-1.0.0.spdx.json")
+        refs = external_refs_of(doc)
+        assert "DocumentRef-pluginlib" in refs
+        assert refs["DocumentRef-pluginlib"]["checksum"]["checksumValue"] == sha1_of(
+            generated / "pluginlib-0.3.0.spdx.json"
+        )
+        depends = relationships_of(doc, "DEPENDS_ON")
+        assert (
+            "SPDXRef-Package-product-app2",
+            "DocumentRef-pluginlib:SPDXRef-Package-pluginlib",
+        ) in depends
+
+        # 宣言していない製品には現れない
+        refs_app1 = external_refs_of(load_doc(generated, "product-app1-1.0.0.spdx.json"))
+        assert "DocumentRef-pluginlib" not in refs_app1
+
+    def test_static_library_runtime_dep_is_an_error(self, manifest, tmp_path):
+        # STATIC ライブラリは実行時ロードできない — 宣言ミスとして弾く
+        app2 = next(t for t in manifest["targets"] if t["name"] == "app2")
+        app2["runtime_deps"] = app2["runtime_deps"] + ["sqlite"]
+        with pytest.raises(ValueError, match="sqlite"):
+            generate_sboms(manifest, tmp_path / "out")
+
+
 class TestProductDocuments:
     def test_product_app1_bundles_component_documents(self, generated, vendor_sbom_file):
         doc = load_doc(generated, "product-app1-1.0.0.spdx.json")
@@ -690,6 +801,28 @@ class TestTagValueOutput:
         tv_refs = tag_value_external_refs(generated / "app2-2.0.0.spdx")
         assert tv_refs["DocumentRef-dynlib"][1] == sha1_of(dynlib_sbom_file)
 
+    def test_self_built_runtime_dep_in_tag_value(self, generated):
+        # 自前ビルドの実行時ロード先は両形式あるので、タグバリュー版の参照は
+        # 参照先の .spdx を指す (形式ごとに SHA1 連鎖が自己完結)
+        lines = tag_value_lines(generated / "app2-2.0.0.spdx")
+        rel_line = (
+            "Relationship: SPDXRef-Package-app2 DYNAMIC_LINK "
+            "DocumentRef-pluginlib:SPDXRef-Package-pluginlib"
+        )
+        assert rel_line in lines
+        comment_line = lines[lines.index(rel_line) + 1]
+        assert comment_line.startswith("RelationshipComment:")
+        assert "LoadLibrary" in comment_line
+
+        tv_refs = tag_value_external_refs(generated / "app2-2.0.0.spdx")
+        assert tv_refs["DocumentRef-pluginlib"][1] == sha1_of(
+            generated / "pluginlib-0.3.0.spdx"
+        )
+        json_refs = external_refs_of(load_doc(generated, "app2-2.0.0.spdx.json"))
+        assert json_refs["DocumentRef-pluginlib"]["checksum"][
+            "checksumValue"
+        ] == sha1_of(generated / "pluginlib-0.3.0.spdx.json")
+
     def test_custom_license_embedded_in_tag_value(self, generated):
         text = (generated / "corelib-1.2.0.spdx").read_text(encoding="utf-8")
         assert "LicenseID: LicenseRef-MyCompany-Proprietary" in text
@@ -731,7 +864,7 @@ class TestSpdxValidity:
         doc_files = sorted(generated.glob("*.spdx.json")) + sorted(
             generated.glob("*.spdx")
         )
-        assert len(doc_files) == 18
+        assert len(doc_files) == 20
         for doc_file in doc_files:
             document = parse_file(str(doc_file))
             messages = validate_full_spdx_document(document)
