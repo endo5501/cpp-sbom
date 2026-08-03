@@ -15,7 +15,7 @@ Relation、CI 自動化(Jenkinsfile)のすべてを検証済み。
 | 生成方式 | 自作 CMake モジュール + Python(標準ライブラリのみ) | パッケージマネージャ不使用の C++ ビルドで成果物 SBOM を生成できる既製ツールが存在しない(sbom-tool/cdxgen/Syft いずれも不適)。必要な情報はすべて CMake が保持している |
 | Qt との Relation | Qt 同梱のタグバリュー `.spdx` をパースし、`Qt6::Core` 等を PackageName 照合で SPDXID に解決 | SPDXID の命名規則(`qt-module-`)は Qt 内部実装のため主キーにしない。SHA1 は生成のたびに実ファイルから計算(自分の出力形式に合わせて Qt の `.spdx` / `.spdx.json` を選ぶ) |
 | 受領 SBOM | IMPORTED ターゲットの `SBOM_SPDX_DOCUMENT` プロパティで紐付け | ライブラリの Config.cmake が受領 SBOM の場所を知っている、が自然なモデル |
-| 実行時ロード (LoadLibrary) の受領ライブラリ | `sbom_add_runtime_dependency` で明示宣言 | DLL + ヘッダのみ受領 (.lib 無し) だとリンクグラフに現れず `LINK_LIBRARIES` 走査で拾えない。`DYNAMIC_LINK` + `RelationshipComment` でリンク時依存と区別する |
+| 実行時ロード (LoadLibrary) のライブラリ | `sbom_add_runtime_dependency` で明示宣言 | リンクせずロードする DLL はリンクグラフに現れず `LINK_LIBRARIES` 走査で拾えない。受領ライブラリ (dynlib) は受領 SBOM へ、自前ビルドのプラグイン (pluginlib) は生成されるリポジトリドキュメントへ参照を張り、`DYNAMIC_LINK` + `RelationshipComment` でリンク時依存と区別する |
 
 ## 生成される SBOM
 
@@ -27,8 +27,9 @@ build/sbom/
 ├── corelib-1.2.0.spdx           #   同じドキュメントのタグバリュー版
 ├── gui1lib-2.0.1.spdx{,.json}
 ├── gui2lib-2.1.0.spdx{,.json}   #   Core5Compat → qt5compat ドキュメントを参照
+├── pluginlib-0.3.0.spdx{,.json} #   自前ビルドのプラグイン DLL (app2 が LoadLibrary)
 ├── app1-1.0.0.spdx{,.json}      #   Qt / corelib / gui1lib / vendorlib を参照
-├── app2-2.0.0.spdx{,.json}      #   実行時ロード (LoadLibrary) の dynlib も参照
+├── app2-2.0.0.spdx{,.json}      #   実行時ロード (LoadLibrary) の dynlib / pluginlib も参照
 ├── service-0.9.0.spdx{,.json}   #   Qt 非依存 (SQLite 静的リンクのみ)
 ├── product-app1-1.0.0.spdx{,.json}  # 製品 (用途による組み合わせ) 単位のバンドル
 ├── product-app2-1.0.0.spdx{,.json}
@@ -55,6 +56,8 @@ SPDXRef-Package-app1 DYNAMIC_LINK DocumentRef-vendorlib:SPDXRef-Package-vendorli
 SPDXRef-Package-corelib STATIC_LINK SPDXRef-Package-SQLite      (corelib 側ドキュメント)
 SPDXRef-Package-app2 DYNAMIC_LINK DocumentRef-dynlib:SPDXRef-Package-dynlib   (app2 側ドキュメント)
   + RelationshipComment: Loaded at runtime via LoadLibrary; not import-linked.
+SPDXRef-Package-app2 DYNAMIC_LINK DocumentRef-pluginlib:SPDXRef-Package-pluginlib
+  + RelationshipComment: Loaded at runtime via LoadLibrary; not import-linked.
 ```
 
 各ドキュメントの `creationInfo.comment`(タグバリューでは `CreatorComment`)には、
@@ -68,8 +71,10 @@ SBOM-Generation-Context: build       # CMake のリンクグラフから生成 =
 
 - 動的リンク = `DYNAMIC_LINK` + `ExternalDocumentRef`(参照先ドキュメントの SHA1 付き)
 - 静的リンク (SQLite) = 成果物ではないため、リンク元ドキュメントへの Package 埋め込み + `STATIC_LINK`
-- 実行時ロード (dynlib) = `DYNAMIC_LINK` + `ExternalDocumentRef` に加え、リンク時依存と
-  区別する `RelationshipComment` 付き(製品 SBOM の推移的閉包にも含まれる)
+- 実行時ロード (dynlib / pluginlib) = `DYNAMIC_LINK` + `ExternalDocumentRef` に加え、
+  リンク時依存と区別する `RelationshipComment` 付き(製品 SBOM の推移的閉包にも
+  含まれる)。参照先は受領ライブラリなら受領 SBOM、自前ビルドなら生成される
+  リポジトリドキュメント(同一リポジトリ内ならドキュメント内 `DYNAMIC_LINK`)
 - 記録するのは各ターゲットの**直接依存のみ**。推移的依存は SBOM の連鎖で辿る
 
 ## 使い方
@@ -96,11 +101,13 @@ endif()
 受領バイナリには Config.cmake で `SBOM_SPDX_DOCUMENT` プロパティを設定
 ([vendorlib/cmake/VendorlibConfig.cmake](vendorlib/cmake/VendorlibConfig.cmake) 参照)。
 
-### 実行時ロード (LoadLibrary) の受領ライブラリ
+### 実行時ロード (LoadLibrary) のライブラリ
 
-DLL とヘッダだけを受領し (.lib 無し)、リンクせず `LoadLibrary` +
-`GetProcAddress` で使うライブラリは `LINK_LIBRARIES` に現れないため、
-利用側ターゲットで明示的に宣言する:
+リンクせず `LoadLibrary` + `GetProcAddress` で使うライブラリは
+`LINK_LIBRARIES` に現れないため、利用側ターゲットで明示的に宣言する。
+
+**受領ライブラリ** — DLL とヘッダだけを受領し (.lib 無し)、受領 SBOM が
+添付されている場合:
 
 ```cmake
 find_package(Dynlib REQUIRED)               # INTERFACE IMPORTED (ヘッダ + SBOM_SPDX_DOCUMENT)
@@ -119,11 +126,23 @@ sbom_add_runtime_dependency(app2
     SPDX_DOCUMENTS "${CMAKE_SOURCE_DIR}/dynlib/sbom/dynlib-0.5.0.spdx.json")
 ```
 
-どちらも受領 SBOM への `ExternalDocumentRef` + `DYNAMIC_LINK` になり、リンク時
-依存と区別できるよう `RelationshipComment`(Loaded at runtime via LoadLibrary)が
-付く。ヘッダ取り込みのため `target_link_libraries` していても links 側からは
-除外され、二重参照にならない
+**自前ビルドのライブラリ** — 同じビルドで `sbom_add_target` により登録される
+プラグイン DLL 等を LoadLibrary でロードする場合は、そのターゲットをそのまま
+渡す。受領 SBOM は不要で、本ツールが生成するリポジトリドキュメントへの参照に
+解決される(依存先ドキュメントが先に生成され SHA1 連鎖が保たれる。同一
+リポジトリ内の成果物ならドキュメント内 `DYNAMIC_LINK` になる):
+
+```cmake
+# pluginlib は自前ビルドの SHARED ターゲット (リンクはしない)
+sbom_add_runtime_dependency(app2 TARGETS pluginlib)
+```
+
+いずれも `ExternalDocumentRef` + `DYNAMIC_LINK` になり、リンク時依存と区別
+できるよう `RelationshipComment`(Loaded at runtime via LoadLibrary)が付く。
+ヘッダ取り込みのため `target_link_libraries` していても links 側からは除外され、
+二重参照にならない
 ([dynlib/cmake/DynlibConfig.cmake](dynlib/cmake/DynlibConfig.cmake) /
+[pluginlib/CMakeLists.txt](pluginlib/CMakeLists.txt) /
 [app2/CMakeLists.txt](app2/CMakeLists.txt) 参照)。
 
 ### トップレベル(スーパービルド)
@@ -229,6 +248,8 @@ scripts/rehash_sbom.py   署名後のハッシュ更新 CLI (署名サーバ)
 scripts/verify_sbom.py   相互参照整合性の検証 CLI
 tests/                   pytest (実機 Qt インストールへの統合テスト含む)
 corelib, gui1lib, ...    「別リポジトリ」を模したサンプルプロジェクト群
+pluginlib/               自前ビルドのプラグイン DLL (リンクせず app2 が
+                         LoadLibrary で実行時ロード)
 vendorlib/               受領バイナリ + 受領 SBOM の模擬 (リンクして使用)
 dynlib/                  受領バイナリ + 受領 SBOM の模擬 (DLL + ヘッダのみ・
                          .lib 無し・LoadLibrary で実行時ロード)

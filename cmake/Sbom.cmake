@@ -15,14 +15,19 @@
 #                                      受領バイナリに受領 SBOM を紐付け
 #                                      (Config.cmake 側で SBOM_SPDX_DOCUMENT
 #                                       プロパティを設定してもよい)
-#   sbom_add_runtime_dependency(<tgt> [TARGETS <imported-tgts...>]
+#   sbom_add_runtime_dependency(<tgt> [TARGETS <tgts...>]
 #                                     [SPDX_DOCUMENTS <paths...>])
-#                                      LoadLibrary 等で実行時ロードされる受領
+#                                      LoadLibrary 等で実行時ロードされる
 #                                      ライブラリ (リンクグラフに現れない) を
-#                                      宣言する。TARGETS は SBOM_SPDX_DOCUMENT
-#                                      プロパティ付きターゲット、SPDX_DOCUMENTS
-#                                      は受領 SBOM のパス直接指定。受領 SBOM への
-#                                      DYNAMIC_LINK (RelationshipComment 付き) になる
+#                                      宣言する。TARGETS は
+#                                        * SBOM_SPDX_DOCUMENT プロパティ付きの
+#                                          受領ターゲット -> 受領 SBOM への参照
+#                                        * 自前ビルドの成果物ターゲット
+#                                          (sbom_add_target で登録) -> 生成される
+#                                          リポジトリドキュメントへの参照
+#                                      SPDX_DOCUMENTS は受領 SBOM のパス直接指定。
+#                                      いずれも DYNAMIC_LINK
+#                                      (RelationshipComment 付き) になる
 # 使い方 (トップレベル):
 #   sbom_define_license(ID LicenseRef-MyCompany-Proprietary
 #       [NAME <表示名>] TEXT <本文> | TEXT_FILE <パス>)
@@ -127,16 +132,20 @@ function(sbom_declare_external target)
         SBOM_SPDX_DOCUMENT "${ARG_SPDX_DOCUMENT}")
 endfunction()
 
-# リンクグラフに現れない実行時ロード (LoadLibrary) の受領ライブラリを宣言する。
-# DLL とヘッダだけを受領し .lib が無い場合、利用側はリンクせず LoadLibrary で
-# ロードするため、sbom_add_target の LINK_LIBRARIES 走査では受領 SBOM に
-# 紐付かない — ここで明示宣言する。
-#   TARGETS        SBOM_SPDX_DOCUMENT プロパティ付きターゲット
-#                  (Config.cmake が定義する INTERFACE IMPORTED 等)
+# リンクグラフに現れない実行時ロード (LoadLibrary) のライブラリを宣言する。
+# DLL とヘッダだけを受領し .lib が無い場合や、自前ビルドのプラグイン DLL を
+# LoadLibrary でロードする場合、sbom_add_target の LINK_LIBRARIES 走査では
+# 依存が拾えない — ここで明示宣言する。
+#   TARGETS        * SBOM_SPDX_DOCUMENT プロパティ付きの受領ターゲット
+#                    (Config.cmake が定義する INTERFACE IMPORTED 等)
+#                    -> 受領 SBOM への参照になる
+#                  * 自前ビルドの成果物ターゲット (sbom_add_target で登録
+#                    される EXE/DLL) -> 生成されるリポジトリドキュメントへの
+#                    参照になる (生成器側で解決)
 #   SPDX_DOCUMENTS 受領 SBOM (SPDX 2.x JSON) のパス直接指定
 #                  (ヘッダを target_include_directories で参照するだけで
 #                   ターゲットが存在しない受領形態向け)
-# どちらも受領 SBOM への ExternalDocumentRef + DYNAMIC_LINK
+# いずれも ExternalDocumentRef + DYNAMIC_LINK
 # (実行時ロードを示す RelationshipComment 付き) になる。
 function(sbom_add_runtime_dependency target)
     cmake_parse_arguments(PARSE_ARGV 1 ARG "" "" "TARGETS;SPDX_DOCUMENTS")
@@ -154,13 +163,20 @@ function(sbom_add_runtime_dependency target)
                 "sbom_add_runtime_dependency: no such target '${_dep}'")
         endif()
         get_target_property(_ext_doc ${_dep} SBOM_SPDX_DOCUMENT)
-        if(NOT _ext_doc)
-            message(FATAL_ERROR
-                "sbom_add_runtime_dependency: target '${_dep}' has no "
-                "SBOM_SPDX_DOCUMENT property (set it in its Config.cmake or "
-                "with sbom_declare_external)")
+        if(_ext_doc)
+            # 受領ライブラリ: 受領 SBOM を externals として収集
+            set_property(GLOBAL APPEND PROPERTY SBOM_EXTERNALS "${_dep}|${_ext_doc}")
+        else()
+            # 自前ビルドのターゲットは生成器が manifest の targets から解決する。
+            # IMPORTED (受領バイナリ) なのに受領 SBOM が無いのは宣言漏れ。
+            get_target_property(_imported ${_dep} IMPORTED)
+            if(_imported)
+                message(FATAL_ERROR
+                    "sbom_add_runtime_dependency: imported target '${_dep}' has "
+                    "no SBOM_SPDX_DOCUMENT property (set it in its Config.cmake "
+                    "or with sbom_declare_external)")
+            endif()
         endif()
-        set_property(GLOBAL APPEND PROPERTY SBOM_EXTERNALS "${_dep}|${_ext_doc}")
         set_property(TARGET ${target} APPEND PROPERTY SBOM_RUNTIME_DEPS "${_dep}")
     endforeach()
     foreach(_doc IN LISTS ARG_SPDX_DOCUMENTS)
