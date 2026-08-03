@@ -383,7 +383,7 @@ class TestIdempotenceAndValidity:
         doc_files = sorted(generated.glob("*.spdx.json")) + sorted(
             generated.glob("*.spdx")
         )
-        assert len(doc_files) == 18
+        assert len(doc_files) == 20
         for doc_file in doc_files:
             document = parse_file(str(doc_file))
             messages = validate_full_spdx_document(document)

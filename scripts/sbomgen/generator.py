@@ -9,9 +9,11 @@
         * 受領 SBOM (vendorlib)  -> ExternalDocumentRef + DYNAMIC_LINK
         * 他リポジトリの成果物   -> ExternalDocumentRef + DYNAMIC_LINK
         * 静的ライブラリ (SQLite)-> 埋め込み Package + STATIC_LINK
-      リンクグラフに現れない実行時ロード (LoadLibrary) の受領ライブラリは
-      ターゲットの runtime_deps として宣言され、受領 SBOM への
-      ExternalDocumentRef + DYNAMIC_LINK (RelationshipComment 付き) になる。
+      リンクグラフに現れない実行時ロード (LoadLibrary) のライブラリは
+      ターゲットの runtime_deps として宣言され、受領ライブラリなら受領 SBOM、
+      自前ビルドの成果物なら生成されるリポジトリドキュメントへの
+      ExternalDocumentRef + DYNAMIC_LINK (RelationshipComment 付き) になる
+      (同一リポジトリ内の成果物ならドキュメント内 DYNAMIC_LINK)。
       記録するのは各ターゲットの直接依存のみ。
   - 製品単位ドキュメント <product>-<version>.spdx.json / .spdx
       構成リポジトリ/受領 SBOM を ExternalDocumentRef で束ね DEPENDS_ON を張る。
@@ -283,10 +285,12 @@ class _Generator:
         return t["repo"] if t else None
 
     def _repo_dependencies(self, repo: str) -> set[str]:
-        """repo の成果物が直接リンクする他リポジトリ成果物の repo 集合"""
+        """repo の成果物が直接依存する他リポジトリ成果物の repo 集合
+        (リンク時依存に加え、実行時ロード (runtime_deps) の自前ターゲットも
+        ExternalDocumentRef を張るため生成順に含める)"""
         deps: set[str] = set()
         for t in self.repo_targets.get(repo, []):
-            for link in t.get("links", []):
+            for link in t.get("links", []) + t.get("runtime_deps", []):
                 lt = self.targets.get(link)
                 if lt and lt["type"] in _ARTIFACT_TYPES and lt["repo"] != repo:
                     deps.add(lt["repo"])
@@ -440,26 +444,59 @@ class _Generator:
                     f"{doc_ref}:{_package_id(lt['name'])}",
                 )
 
-    def _add_runtime_dep(self, doc: _DocBuilder, from_pkg_id: str, name: str) -> None:
-        """LoadLibrary 等で実行時ロードされる受領ライブラリへの参照を張る。
+    def _add_runtime_dep(
+        self, doc: _DocBuilder, from_pkg_id: str, name: str, repo: str
+    ) -> None:
+        """LoadLibrary 等で実行時ロードされるライブラリへの参照を張る。
 
         リンクグラフに現れないため manifest の runtime_deps で明示宣言される。
-        受領 SBOM への ExternalDocumentRef + DYNAMIC_LINK を張り、リンク時
-        依存と区別できるよう RelationshipComment を付ける。
+        依存先は 2 種類:
+          * 受領ライブラリ (externals)   -> 受領 SBOM への ExternalDocumentRef
+          * 自前ビルドの成果物 (targets) -> 本ツールが生成するリポジトリ
+            ドキュメントへの ExternalDocumentRef (同一リポジトリ内なら
+            ドキュメント内参照)
+        いずれも DYNAMIC_LINK とし、リンク時依存と区別できるよう
+        RelationshipComment を付ける。
         """
         received = self.received.get(name)
-        if received is None:
-            raise ValueError(
-                f"runtime dependency '{name}' has no received SBOM "
-                f"(not found in manifest externals)"
+        if received is not None:
+            doc.add_external_ref(received.doc_ref_id, received.namespace, received.sha1)
+            doc.add_relationship(
+                from_pkg_id,
+                "DYNAMIC_LINK",
+                f"{received.doc_ref_id}:{received.root_package_id}",
+                comment=RUNTIME_LOAD_COMMENT,
             )
-        doc.add_external_ref(received.doc_ref_id, received.namespace, received.sha1)
-        doc.add_relationship(
-            from_pkg_id,
-            "DYNAMIC_LINK",
-            f"{received.doc_ref_id}:{received.root_package_id}",
-            comment=RUNTIME_LOAD_COMMENT,
-        )
+            return
+
+        lt = self.targets.get(name)
+        if lt is None:
+            raise ValueError(
+                f"runtime dependency '{name}' not found in manifest "
+                f"externals (received SBOM) or targets (self-built artifact)"
+            )
+        if lt["type"] not in _ARTIFACT_TYPES:
+            raise ValueError(
+                f"runtime dependency '{name}' is a {lt['type']} — only "
+                f"runtime-loadable artifacts (EXE/DLL) can be declared"
+            )
+        if lt["repo"] == repo:
+            doc.add_relationship(
+                from_pkg_id,
+                "DYNAMIC_LINK",
+                _package_id(lt["name"]),
+                comment=RUNTIME_LOAD_COMMENT,
+            )
+        else:
+            info = self.generated[lt["repo"]]
+            doc_ref = f"DocumentRef-{_sanitize_id(lt['repo'])}"
+            doc.add_external_ref(doc_ref, info["namespace"], info["sha1"])
+            doc.add_relationship(
+                from_pkg_id,
+                "DYNAMIC_LINK",
+                f"{doc_ref}:{_package_id(lt['name'])}",
+                comment=RUNTIME_LOAD_COMMENT,
+            )
 
     def _embed_referenced_license_defs(self, doc: _DocBuilder) -> None:
         """ドキュメント内のパッケージが参照する LicenseRef-* の定義を埋め込む
@@ -487,7 +524,7 @@ class _Generator:
             for link in target.get("links", []):
                 self._add_link(doc, pkg["SPDXID"], link, repo, visited_static=set())
             for name in target.get("runtime_deps", []):
-                self._add_runtime_dep(doc, pkg["SPDXID"], name)
+                self._add_runtime_dep(doc, pkg["SPDXID"], name, repo)
 
         self._embed_referenced_license_defs(doc)
         json_file, tagvalue_file = doc.write(
