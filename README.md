@@ -77,6 +77,21 @@ SBOM-Generation-Context: build       # CMake のリンクグラフから生成 =
   リポジトリドキュメント(同一リポジトリ内ならドキュメント内 `DYNAMIC_LINK`)
 - 記録するのは各ターゲットの**直接依存のみ**。推移的依存は SBOM の連鎖で辿る
 
+各 Package には主用途 `PrimaryPackagePurpose`(JSON では `primaryPackagePurpose`)を
+CMake のターゲット種別から導出して付ける。Qt 同梱 SBOM が実行ファイル (qt-tool) に
+`APPLICATION`、モジュール / プラグイン / 3rdparty に `LIBRARY` を付けているのに揃える
+(実機 Qt 6.11.1: `APPLICATION` 79 / `LIBRARY` 511 / `OTHER` 161(ビルドツール))。
+
+| 対象 | ターゲット種別 | PrimaryPackagePurpose |
+|---|---|---|
+| アプリケーション (app1 / app2 / service) | `EXECUTABLE` | `APPLICATION` |
+| ライブラリ (corelib / gui1lib / gui2lib) | `SHARED_LIBRARY` | `LIBRARY` |
+| プラグイン (pluginlib) | `SHARED_LIBRARY` / `MODULE_LIBRARY` | `LIBRARY` |
+| 静的リンクされる OSS (SQLite) | `STATIC_LIBRARY` + `sbom_describe_package` | `LIBRARY` |
+| 製品 (product-app1 等) | — | `APPLICATION`(ルート実行ファイルを束ねた成果物) |
+
+値は種別から自動で決まるため、`sbom_add_target` 等での指定は不要。
+
 ## 使い方
 
 ### 各リポジトリの CMakeLists.txt
@@ -267,6 +282,7 @@ CISA・NSA・FBI・経産省など各国機関共同の「2026 ソフトウェ�
 | SBOMタイムスタンプ | `created`(UTC、RFC 9557 準拠形式)。rehash で内容が変わると更新 |
 | SBOM生成コンテキスト / SBOMバージョン | `creationInfo.comment` の `SBOM-Generation-Context` / `SBOM-Version` 行(上記) |
 | コンポーネント名・バージョン・提供主体 | Package の `name` / `versionInfo` / `supplier`(不明時は `NOASSERTION` を明示) |
+| コンポーネントの主用途 | `primaryPackagePurpose`(`APPLICATION` / `LIBRARY`。ターゲット種別から導出 — 上記) |
 | ハッシュ値・アルゴリズム | 成果物に SHA1 + SHA256(IANA 名)。署名後は rehash で実ファイルに一致させる |
 | 識別子 | 自社成果物 = DocumentNamespace + SPDXID。OSS = PURL / CPE(`sbom_describe_package`) |
 | ライセンス | `licenseConcluded/Declared` + 独自ライセンスは `hasExtractedLicensingInfos` で本文埋め込み |

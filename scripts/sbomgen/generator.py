@@ -80,6 +80,19 @@ RUNTIME_LOAD_COMMENT = (
 
 _ARTIFACT_TYPES = {"EXECUTABLE", "SHARED_LIBRARY", "MODULE_LIBRARY"}
 
+# PrimaryPackagePurpose (SPDX 2.3 7.24) — CMake のターゲット種別から導出する。
+# Qt 同梱 SBOM も実行ファイル (qt-tool) に APPLICATION、モジュール/プラグイン/
+# 3rdparty に LIBRARY を付けており、それに揃える。
+_PURPOSE_BY_TARGET_TYPE = {
+    "EXECUTABLE": "APPLICATION",
+    "SHARED_LIBRARY": "LIBRARY",
+    "MODULE_LIBRARY": "LIBRARY",
+}
+# 静的リンクで埋め込まれる OSS (sbom_describe_package で宣言) の Package
+_DESCRIBE_PURPOSE = "LIBRARY"
+# 製品 (用途による組み合わせ) — ルート実行ファイルを束ねた成果物
+_PRODUCT_PURPOSE = "APPLICATION"
+
 _ID_SANITIZE = re.compile(r"[^A-Za-z0-9.\-]+")
 
 
@@ -335,6 +348,7 @@ class _Generator:
             "licenseConcluded": describe.get("license", "NOASSERTION"),
             "licenseDeclared": describe.get("license", "NOASSERTION"),
             "copyrightText": "NOASSERTION",
+            "primaryPackagePurpose": _DESCRIBE_PURPOSE,
         }
         if describe.get("version"):
             pkg["versionInfo"] = describe["version"]
@@ -361,7 +375,7 @@ class _Generator:
 
     def _artifact_package_dict(self, target: dict) -> dict:
         file = Path(target["file"])
-        return {
+        pkg = {
             "name": target["name"],
             "SPDXID": _package_id(target["name"]),
             "versionInfo": target.get("version", "NOASSERTION"),
@@ -377,6 +391,10 @@ class _Generator:
                 {"algorithm": "SHA256", "checksumValue": _sha256(file)},
             ],
         }
+        purpose = _PURPOSE_BY_TARGET_TYPE.get(target["type"])
+        if purpose:
+            pkg["primaryPackagePurpose"] = purpose
+        return pkg
 
     def _add_link(
         self, doc: _DocBuilder, from_pkg_id: str, link: str, repo: str,
@@ -583,6 +601,7 @@ class _Generator:
                 "licenseConcluded": "NOASSERTION",
                 "licenseDeclared": "NOASSERTION",
                 "copyrightText": "NOASSERTION",
+                "primaryPackagePurpose": _PRODUCT_PURPOSE,
             }
         )
         doc.add_relationship("SPDXRef-DOCUMENT", "DESCRIBES", product_pkg_id)
