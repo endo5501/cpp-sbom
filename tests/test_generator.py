@@ -614,6 +614,65 @@ class TestLicenseAndCopyright:
         )
 
 
+class TestPrimaryPackagePurpose:
+    """PrimaryPackagePurpose: パッケージの主用途 (SPDX 2.3 7.24)。
+
+    Qt 同梱 SBOM が実行ファイル (qt-tool) に APPLICATION、モジュール /
+    プラグイン / 3rdparty に LIBRARY を付けているのに合わせ、本ツールも
+    ターゲット種別から導出して出力する。
+    """
+
+    def test_executable_is_application(self, generated):
+        for doc_name, pkg_id in [
+            ("app1-1.0.0.spdx.json", "SPDXRef-Package-app1"),
+            ("app2-2.0.0.spdx.json", "SPDXRef-Package-app2"),
+            ("service-0.9.0.spdx.json", "SPDXRef-Package-service"),
+        ]:
+            pkg = package_by_id(load_doc(generated, doc_name), pkg_id)
+            assert pkg["primaryPackagePurpose"] == "APPLICATION", doc_name
+
+    def test_shared_library_is_library(self, generated):
+        for doc_name, pkg_id in [
+            ("corelib-1.2.0.spdx.json", "SPDXRef-Package-corelib"),
+            ("gui1lib-2.0.1.spdx.json", "SPDXRef-Package-gui1lib"),
+            ("pluginlib-0.3.0.spdx.json", "SPDXRef-Package-pluginlib"),
+        ]:
+            pkg = package_by_id(load_doc(generated, doc_name), pkg_id)
+            assert pkg["primaryPackagePurpose"] == "LIBRARY", doc_name
+
+    def test_module_library_is_library(self, manifest, tmp_path):
+        # MODULE_LIBRARY (Qt プラグイン相当の LoadLibrary 前提 DLL) も LIBRARY
+        plugin = next(t for t in manifest["targets"] if t["name"] == "pluginlib")
+        plugin["type"] = "MODULE_LIBRARY"
+        out = tmp_path / "out-module"
+        generate_sboms(manifest, out)
+        pkg = package_by_id(
+            load_doc(out, "pluginlib-0.3.0.spdx.json"), "SPDXRef-Package-pluginlib"
+        )
+        assert pkg["primaryPackagePurpose"] == "LIBRARY"
+
+    def test_embedded_static_library_is_library(self, generated):
+        # 静的リンクで埋め込まれる OSS (SQLite) の Package も LIBRARY
+        pkg = package_by_id(
+            load_doc(generated, "corelib-1.2.0.spdx.json"), "SPDXRef-Package-SQLite"
+        )
+        assert pkg["primaryPackagePurpose"] == "LIBRARY"
+
+    def test_product_package_is_application(self, generated):
+        # 製品 (用途による組み合わせ) はルート実行ファイルを束ねた成果物 = APPLICATION
+        pkg = package_by_id(
+            load_doc(generated, "product-app1-1.0.0.spdx.json"),
+            "SPDXRef-Package-product-app1",
+        )
+        assert pkg["primaryPackagePurpose"] == "APPLICATION"
+
+    def test_purpose_in_tag_value(self, generated):
+        app = (generated / "app1-1.0.0.spdx").read_text(encoding="utf-8")
+        assert "PrimaryPackagePurpose: APPLICATION" in app.splitlines()
+        core = (generated / "corelib-1.2.0.spdx").read_text(encoding="utf-8")
+        assert core.splitlines().count("PrimaryPackagePurpose: LIBRARY") == 2
+
+
 class TestSbomMetadata:
     """2026年版SBOM最小要素: SBOM生成コンテキストと SBOM バージョン。
 

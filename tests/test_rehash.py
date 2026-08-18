@@ -356,6 +356,31 @@ class TestSbomVersionAndTimestamp:
         assert "SBOM-Version: 1.0.1" in comment.splitlines()
 
 
+class TestPrimaryPackagePurposePreserved:
+    """再ハッシュはチェックサムだけを更新する — PrimaryPackagePurpose は
+    署名で変わらないので両形式でそのまま残る"""
+
+    def test_purpose_preserved_in_json(self, generated, artifact_dir):
+        sign_all_binaries(artifact_dir)
+        rehash_sboms(generated, artifact_dir)
+
+        app = package_by_id(
+            load_doc(generated, "app1-1.0.0.spdx.json"), "SPDXRef-Package-app1"
+        )
+        assert app["primaryPackagePurpose"] == "APPLICATION"
+        core = package_by_id(
+            load_doc(generated, "corelib-1.2.0.spdx.json"), "SPDXRef-Package-corelib"
+        )
+        assert core["primaryPackagePurpose"] == "LIBRARY"
+
+    def test_purpose_preserved_in_tag_value(self, generated, artifact_dir):
+        sign_all_binaries(artifact_dir)
+        rehash_sboms(generated, artifact_dir)
+
+        lines = tag_value_lines(generated / "app1-1.0.0.spdx")
+        assert "PrimaryPackagePurpose: APPLICATION" in lines
+
+
 class TestIdempotenceAndValidity:
     def test_rehash_is_idempotent(self, generated, artifact_dir):
         sign_all_binaries(artifact_dir)
