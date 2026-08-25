@@ -37,3 +37,9 @@ def dynlib_sbom_file() -> Path:
 def extlib_sbom_file() -> Path:
     # タグバリュー形式でのみ受領したライブラリの SBOM (JSON 版は存在しない)
     return FIXTURES / "extlib-3.1.0.spdx"
+
+
+@pytest.fixture
+def exttool_sbom_file() -> Path:
+    # 別部署から受領した同梱ツール (実行ファイル) の SBOM (タグバリュー形式)
+    return FIXTURES / "exttool-1.0.0.spdx"

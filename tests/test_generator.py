@@ -23,7 +23,14 @@ def make_fake_binary(bin_dir: Path, filename: str) -> Path:
 
 
 @pytest.fixture
-def manifest(tmp_path, qt_sbom_dir, vendor_sbom_file, dynlib_sbom_file, extlib_sbom_file):
+def manifest(
+    tmp_path,
+    qt_sbom_dir,
+    vendor_sbom_file,
+    dynlib_sbom_file,
+    extlib_sbom_file,
+    exttool_sbom_file,
+):
     """実プロジェクト構成を模したビルドマニフェスト (CMake の file(GENERATE) 出力相当)"""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -149,6 +156,9 @@ def manifest(tmp_path, qt_sbom_dir, vendor_sbom_file, dynlib_sbom_file, extlib_s
             "Vendorlib::vendorlib": {"spdx_document": str(vendor_sbom_file)},
             "Dynlib::dynlib": {"spdx_document": str(dynlib_sbom_file)},
             "Extlib::extlib": {"spdx_document": str(extlib_sbom_file)},
+            # 別部署から受領し、製品に同梱する実行ファイル
+            # (リンクも LoadLibrary もしない — 製品の直接構成要素)
+            "Exttool::exttool": {"spdx_document": str(exttool_sbom_file)},
         },
         "licenses": [
             {
@@ -161,7 +171,11 @@ def manifest(tmp_path, qt_sbom_dir, vendor_sbom_file, dynlib_sbom_file, extlib_s
             }
         ],
         "products": [
-            {"name": "product-app1", "version": "1.0.0", "root_targets": ["app1"]},
+            {
+                "name": "product-app1",
+                "version": "1.0.0",
+                "root_targets": ["app1", "Exttool::exttool"],
+            },
             {"name": "product-app2", "version": "1.0.0", "root_targets": ["app2"]},
             {"name": "product-service", "version": "1.0.0", "root_targets": ["service"]},
         ],
@@ -633,11 +647,15 @@ class TestProductDocuments:
         assert "DocumentRef-gui2lib" not in refs
         assert "DocumentRef-app2" not in refs
 
-        depends = relationships_of(doc, "DEPENDS_ON")
+        # ROOT_TARGETS に直接並べた構成要素は CONTAINS (製品が同梱している)
+        contains = relationships_of(doc, "CONTAINS")
         assert (
             "SPDXRef-Package-product-app1",
             "DocumentRef-app1:SPDXRef-Package-app1",
-        ) in depends
+        ) in contains
+
+        # 閉包で辿った依存は DEPENDS_ON のまま
+        depends = relationships_of(doc, "DEPENDS_ON")
         assert (
             "SPDXRef-Package-product-app1",
             "DocumentRef-corelib:SPDXRef-Package-corelib",
@@ -651,6 +669,72 @@ class TestProductDocuments:
         doc = load_doc(generated, "product-service-1.0.0.spdx.json")
         refs = external_refs_of(doc)
         assert set(refs) == {"DocumentRef-service"}
+
+
+class TestBundledReceivedComponents:
+    """別部署 / 他社から受領し、製品に同梱する実行ファイル。
+
+    リンクもされず LoadLibrary もされない (製品パッケージに同梱するだけ) ため
+    リンクグラフには一切現れない。IMPORTED ターゲットに SBOM_SPDX_DOCUMENT を
+    紐付け、sbom_add_product の ROOT_TARGETS に直接並べて宣言する。
+    """
+
+    def test_received_root_is_referenced(self, generated, exttool_sbom_file):
+        doc = load_doc(generated, "product-app1-1.0.0.spdx.json")
+        refs = external_refs_of(doc)
+        assert "DocumentRef-exttool" in refs
+        ref = refs["DocumentRef-exttool"]
+        assert ref["spdxDocument"] == (
+            "https://sbom.example.com/spdxdocs/tools-division/"
+            "exttool-1.0.0-bbbbbbbb-cccc-dddd-eeee-ffffffffffff"
+        )
+        assert ref["checksum"]["checksumValue"] == sha1_of(exttool_sbom_file)
+
+    def test_received_root_uses_contains(self, generated):
+        # 同梱物なので DEPENDS_ON ではなく CONTAINS
+        doc = load_doc(generated, "product-app1-1.0.0.spdx.json")
+        assert (
+            "SPDXRef-Package-product-app1",
+            "DocumentRef-exttool:SPDXRef-Package-exttool",
+        ) in relationships_of(doc, "CONTAINS")
+        assert (
+            "SPDXRef-Package-product-app1",
+            "DocumentRef-exttool:SPDXRef-Package-exttool",
+        ) not in relationships_of(doc, "DEPENDS_ON")
+
+    def test_received_root_in_tag_value_document(self, generated, exttool_sbom_file):
+        # タグバリュー版も同じ受領ファイル (1 ファイルしか受領しない) を指す
+        text = (generated / "product-app1-1.0.0.spdx").read_text(encoding="utf-8")
+        assert f"SHA1: {sha1_of(exttool_sbom_file)}" in text
+        assert (
+            "Relationship: SPDXRef-Package-product-app1 CONTAINS "
+            "DocumentRef-exttool:SPDXRef-Package-exttool" in text.splitlines()
+        )
+
+    def test_not_bundled_into_other_products(self, generated):
+        # 宣言していない製品には現れない
+        for doc_name in [
+            "product-app2-1.0.0.spdx.json",
+            "product-service-1.0.0.spdx.json",
+        ]:
+            refs = external_refs_of(load_doc(generated, doc_name))
+            assert "DocumentRef-exttool" not in refs, doc_name
+
+    def test_repo_documents_untouched(self, generated):
+        # 製品の構成要素であってリポジトリ成果物の依存ではない
+        refs = external_refs_of(load_doc(generated, "app1-1.0.0.spdx.json"))
+        assert "DocumentRef-exttool" not in refs
+
+    def test_unresolvable_root_target_raises(self, manifest, tmp_path):
+        # externals にも targets にも無い root は黙って消さずエラーにする
+        # (IMPORTED ターゲットのスコープ漏れで実際に起きる)
+        manifest["products"][0]["root_targets"] = ["app1", "Missing::tool"]
+        with pytest.raises(ValueError) as excinfo:
+            generate_sboms(manifest, tmp_path / "out")
+        message = str(excinfo.value)
+        assert "product-app1" in message
+        assert "Missing::tool" in message
+        assert "IMPORTED GLOBAL" in message
 
 
 class TestLicenseAndCopyright:

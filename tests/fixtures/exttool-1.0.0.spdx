@@ -1,0 +1,43 @@
+## 別部署から受領した同梱ツール (実行ファイル) の SBOM。
+## 社内の別部署が発行したもので、形式は SPDX 2.3 タグバリュー。
+SPDXVersion: SPDX-2.3
+DataLicense: CC0-1.0
+SPDXID: SPDXRef-DOCUMENT
+DocumentName: exttool-1.0.0
+DocumentNamespace: https://sbom.example.com/spdxdocs/tools-division/exttool-1.0.0-bbbbbbbb-cccc-dddd-eeee-ffffffffffff
+Creator: Organization: Example Corp Tools Division
+Creator: Tool: tools-division-sbom-writer-1.4
+Created: 2026-06-10T00:00:00Z
+
+## Package: ルート (受領した実行ファイル本体)
+PackageName: exttool
+SPDXID: SPDXRef-Package-exttool
+PackageVersion: 1.0.0
+PackageSupplier: Organization: Example Corp Tools Division
+PackageDownloadLocation: NOASSERTION
+FilesAnalyzed: false
+PackageChecksum: SHA256: 3333333333333333333333333333333333333333333333333333333333333333
+PackageLicenseConcluded: LicenseRef-MyCompany-Proprietary
+PackageLicenseDeclared: LicenseRef-MyCompany-Proprietary
+PackageCopyrightText: Copyright (c) 2026 Example Corp
+PrimaryPackagePurpose: APPLICATION
+
+## Package: ツールが静的リンクしている OSS
+PackageName: zlib
+SPDXID: SPDXRef-Package-exttool-zlib
+PackageVersion: 1.3.1
+PackageSupplier: Organization: zlib project
+PackageDownloadLocation: https://zlib.net/zlib-1.3.1.tar.gz
+FilesAnalyzed: false
+PackageLicenseConcluded: Zlib
+PackageLicenseDeclared: Zlib
+PackageCopyrightText: Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler
+PrimaryPackagePurpose: LIBRARY
+
+Relationship: SPDXRef-DOCUMENT DESCRIBES SPDXRef-Package-exttool
+Relationship: SPDXRef-Package-exttool STATIC_LINK SPDXRef-Package-exttool-zlib
+
+LicenseID: LicenseRef-MyCompany-Proprietary
+ExtractedText: <text>Proprietary software of Example Corp.
+All rights reserved. Unauthorized reproduction or redistribution is prohibited.</text>
+LicenseName: Example Corp Proprietary License
