@@ -45,7 +45,8 @@ Qt も各リポジトリ SBOM を `.spdx` / `.spdx.json` の両方で同梱し�
 `DocumentNamespace` と パッケージ SPDXID は両者で一致する(実機 Qt 6.11.1 の
 40 モジュール全てで確認)。したがって Qt 参照も形式を揃える。`.spdx.json` が
 同梱されていない場合や名前空間が一致しない場合はタグバリュー版の SHA1 に
-フォールバックする。受領 SBOM は JSON しかないので両形式で同じ SHA1 になる。
+フォールバックする。受領 SBOM は受領した 1 ファイル (JSON・タグバリューの
+どちらでもよい) しか存在しないので、両形式で同じ SHA1 になる。
 
 Relation の実例(app1-1.0.0.spdx.json、実際の Qt インストールの SPDXID に解決される):
 
@@ -116,6 +117,12 @@ endif()
 受領バイナリには Config.cmake で `SBOM_SPDX_DOCUMENT` プロパティを設定
 ([vendorlib/cmake/VendorlibConfig.cmake](vendorlib/cmake/VendorlibConfig.cmake) 参照)。
 
+受領 SBOM は **SPDX 2.x の JSON (`.spdx.json`) とタグバリュー (`.spdx`) の
+どちらでも**指定できる。形式は拡張子ではなく中身で判別する (受領 SBOM の
+ファイル名は相手の都合で決まるため)。タグバリューにはルートパッケージを
+示す `documentDescribes` 配列が無いので、`Relationship: SPDXRef-DOCUMENT
+DESCRIBES ...` からルートの SPDXID を解決する。
+
 ### 実行時ロード (LoadLibrary) のライブラリ
 
 リンクせず `LoadLibrary` + `GetProcAddress` で使うライブラリは
@@ -139,6 +146,8 @@ Config パッケージが無く `target_include_directories` でヘッダを直�
 ```cmake
 sbom_add_runtime_dependency(app2
     SPDX_DOCUMENTS "${CMAKE_SOURCE_DIR}/dynlib/sbom/dynlib-0.5.0.spdx.json")
+# タグバリューで受領した SBOM もそのまま指定できる
+#   SPDX_DOCUMENTS "${CMAKE_SOURCE_DIR}/extlib/sbom/extlib-3.1.0.spdx"
 ```
 
 **自前ビルドのライブラリ** — 同じビルドで `sbom_add_target` により登録される

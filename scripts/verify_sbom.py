@@ -8,7 +8,8 @@
      参照先ドキュメント内に実在すること
   3. 成果物 Package の記載チェックサム (SHA256) が実バイナリと一致すること
 
-JSON (.spdx.json) とタグバリュー (.spdx) の両形式を検証する。SHA1 連鎖は
+生成した SBOM は JSON (.spdx.json) とタグバリュー (.spdx) の両形式を検証する。
+受領 SBOM (externals) はどちらの形式で受領していても読める。SHA1 連鎖は
 形式ごとに自己完結しているため (JSON は参照先の .spdx.json、タグバリューは
 参照先の .spdx を指す)、参照先ドキュメントの解決も同形式内で行う。
 
@@ -128,6 +129,18 @@ def load_tag_value_doc(path: Path) -> Doc:
     return Doc(path, namespace, spdx_ids, external_refs, related, packages)
 
 
+def load_doc(path: Path) -> Doc:
+    """JSON / タグバリューのどちらの形式でも読む (受領 SBOM 用)。
+
+    形式は拡張子ではなく中身で判別する — 受領 SBOM のファイル名は
+    相手の都合で決まるため。
+    """
+    text = path.read_text(encoding="utf-8", errors="replace").lstrip("﻿")
+    if text.lstrip().startswith("{"):
+        return load_json_doc(path)
+    return load_tag_value_doc(path)
+
+
 def namespace_of_tag_value(path: Path) -> str:
     for tag, value in _tag_value_lines(path):
         if tag == "DocumentNamespace":
@@ -168,11 +181,12 @@ class Verifier:
                     # JSON 版が無い/別ドキュメント — 生成器もタグバリューを参照する
                     qt_json[doc.namespace] = doc
 
-        # 3) 受領ドキュメント (JSON のみ) — 両方の索引で同じものを使う
+        # 3) 受領ドキュメント (1 ファイルのみ受領: JSON / タグバリューどちらも
+        #    あり得る) — 両方の索引で同じものを使う
         received = {
             doc.namespace: doc
             for doc in (
-                load_json_doc(Path(info["spdx_document"]))
+                load_doc(Path(info["spdx_document"]))
                 for info in manifest.get("externals", {}).values()
             )
         }

@@ -1,4 +1,4 @@
-"""SPDX 2.3 ドキュメント (JSON と同じ dict 表現) のタグバリュー直列化。
+"""SPDX 2.3 ドキュメント (JSON と同じ dict 表現) のタグバリュー直列化と読み込み。
 
 生成器は同一ドキュメントを JSON (.spdx.json) とタグバリュー (.spdx) の
 両形式で出力する。Qt 同梱 SBOM がタグバリューであるように、タグバリューを
@@ -10,6 +10,11 @@
 retarget_external_refs で参照先の .spdx のハッシュに差し替えてから書き出す。
 
 タグ順序は SPDX 公式ツール (spdx-tools) のタグバリューライタに合わせる。
+
+逆方向 (loads_tag_value) は、受領 SBOM がタグバリュー形式でのみ提供された
+場合に使う。参照を張るのに必要な最小限 (DocumentNamespace / Package の
+名前と SPDXID / Relationship) だけを JSON と同じ dict 表現へ読み込む。
+
 本モジュールは標準ライブラリのみで動作する。
 """
 
@@ -160,3 +165,73 @@ def dumps_tag_value(doc: dict) -> str:
             _value(lines, "RelationshipComment", rel.get("comment"))
 
     return "\n".join(lines) + "\n"
+
+
+# ---- タグバリュー -> dict ------------------------------------------------
+
+
+def _tag_lines(text: str):
+    """タグ行を (tag, value) で返す (<text> ブロックの中身とコメント行は読み飛ばす)"""
+    in_text = False
+    for line in text.splitlines():
+        if in_text:
+            in_text = "</text>" not in line
+            continue
+        tag, sep, value = line.partition(":")
+        if not sep or tag.lstrip().startswith("#"):
+            continue
+        value = value.strip()
+        if value.startswith("<text>") and "</text>" not in value:
+            in_text = True
+        yield tag.strip(), value
+
+
+def loads_tag_value(text: str) -> dict:
+    """タグバリュー形式の SPDX ドキュメントを JSON と同じ dict 表現へ読み込む。
+
+    受領 SBOM への参照を張るのに必要な最小限だけを取り出す:
+    documentNamespace / name / packages (name, SPDXID, versionInfo) /
+    relationships。ファイル情報やライセンス本文は読まない。
+
+    SPDXID はドキュメント・Package・File のどのセクションにも現れるため、
+    直前のセクション開始タグ (PackageName / FileName / LicenseID) を見て
+    帰属先を決める。
+    """
+    doc: dict = {"packages": [], "relationships": []}
+    section = "document"
+    for tag, value in _tag_lines(text):
+        if tag == "SPDXVersion":
+            doc["spdxVersion"] = value
+        elif tag == "DataLicense":
+            doc["dataLicense"] = value
+        elif tag == "DocumentName":
+            doc["name"] = value
+        elif tag == "DocumentNamespace":
+            doc["documentNamespace"] = value
+        elif tag == "PackageName":
+            section = "package"
+            doc["packages"].append({"name": value})
+        elif tag == "FileName":
+            section = "file"
+        elif tag == "LicenseID":
+            section = "license"
+        elif tag == "SPDXID":
+            if section == "package" and doc["packages"]:
+                doc["packages"][-1]["SPDXID"] = value
+            elif section == "document":
+                doc["SPDXID"] = value
+        elif tag == "PackageVersion" and section == "package" and doc["packages"]:
+            doc["packages"][-1]["versionInfo"] = value
+        elif tag == "Relationship":
+            element, rel_type, related = value.split(None, 2)
+            doc["relationships"].append(
+                {
+                    "spdxElementId": element,
+                    "relationshipType": rel_type,
+                    "relatedSpdxElement": related.strip(),
+                }
+            )
+            section = "relationship"
+        elif tag == "RelationshipComment" and doc["relationships"]:
+            doc["relationships"][-1]["comment"] = value
+    return doc

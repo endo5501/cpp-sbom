@@ -123,6 +123,8 @@ function(sbom_describe_package target)
 endfunction()
 
 # 受領バイナリの IMPORTED ターゲットに受領 SBOM (SPDX 2.x) を紐付ける。
+# SBOM は JSON (.spdx.json) / タグバリュー (.spdx) のどちらの形式でもよい
+# (形式は生成器が中身から判別する)。
 function(sbom_declare_external target)
     cmake_parse_arguments(PARSE_ARGV 1 ARG "" "SPDX_DOCUMENT" "")
     if(NOT ARG_SPDX_DOCUMENT)
@@ -142,7 +144,7 @@ endfunction()
 #                  * 自前ビルドの成果物ターゲット (sbom_add_target で登録
 #                    される EXE/DLL) -> 生成されるリポジトリドキュメントへの
 #                    参照になる (生成器側で解決)
-#   SPDX_DOCUMENTS 受領 SBOM (SPDX 2.x JSON) のパス直接指定
+#   SPDX_DOCUMENTS 受領 SBOM (SPDX 2.x の JSON / タグバリュー) のパス直接指定
 #                  (ヘッダを target_include_directories で参照するだけで
 #                   ターゲットが存在しない受領形態向け)
 # いずれも ExternalDocumentRef + DYNAMIC_LINK

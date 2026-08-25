@@ -374,9 +374,5 @@ class TestLoadsTagValue:
         assert [(p["name"], p["SPDXID"]) for p in parsed["packages"]] == [
             (p["name"], p["SPDXID"]) for p in DOC["packages"]
         ]
-        for rel in DOC["relationships"]:
-            assert {
-                "spdxElementId": rel["spdxElementId"],
-                "relationshipType": rel["relationshipType"],
-                "relatedSpdxElement": rel["relatedSpdxElement"],
-            } in parsed["relationships"]
+        # RelationshipComment (実行時ロードの注記) も読み戻せる
+        assert parsed["relationships"] == DOC["relationships"]

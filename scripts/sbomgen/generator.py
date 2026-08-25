@@ -21,8 +21,8 @@
 ExternalDocumentRef の SHA1 は参照先ドキュメントファイルそのものに対して
 計算する。SHA1 連鎖は形式ごとに自己完結させる: JSON 版は参照先の .spdx.json、
 タグバリュー版は参照先の .spdx を指す。自リポジトリのドキュメントと Qt 同梱
-SBOM はどちらも両形式あるためこれが効く。受領 SBOM は .spdx.json しか
-存在しないので両形式で同じ SHA1 になる。
+SBOM はどちらも両形式あるためこれが効く。受領 SBOM は受領した 1 ファイル
+(JSON でもタグバリューでも) しか存在しないので両形式で同じ SHA1 になる。
 リポジトリ間参照があるため、依存されるリポジトリから先に生成する。
 """
 
@@ -36,7 +36,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .qt_sbom import QtSbomIndex
-from .tagvalue import dumps_tag_value, retarget_external_refs
+from .tagvalue import dumps_tag_value, loads_tag_value, retarget_external_refs
 
 TOOL_NAME = "cpp-sbom-generator"
 TOOL_VERSION = "0.1.0"
@@ -122,12 +122,29 @@ def dumps_spdx(doc: dict) -> str:
     return json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
 
 
+def _load_spdx_document(path: Path) -> dict:
+    """SPDX ドキュメントを JSON / タグバリューのどちらでも dict として読む。
+
+    形式は拡張子ではなく中身で判別する (受領 SBOM のファイル名は相手の
+    都合で決まり、.spdx が JSON だったりその逆だったりするため)。
+    """
+    text = path.read_text(encoding="utf-8", errors="replace").lstrip("﻿")
+    if text.lstrip().startswith("{"):
+        return json.loads(text)
+    return loads_tag_value(text)
+
+
 class _ReceivedSbom:
-    """受領した SPDX 2.3 JSON ドキュメント (vendorlib 等)"""
+    """受領した SPDX 2.3 ドキュメント (vendorlib 等)。
+
+    JSON (.spdx.json) とタグバリュー (.spdx) のどちらの形式でも受け取れる。
+    受領するのは 1 ファイルだけなので、自分たちの JSON / タグバリュー
+    どちらのドキュメントからも同じファイル (= 同じ SHA1) を参照する。
+    """
 
     def __init__(self, path: Path):
         self.path = path
-        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc = _load_spdx_document(path)
         self.namespace: str = doc["documentNamespace"]
         self.sha1: str = _sha1(path)
         self.root_package_id: str = self._find_root_package(doc)
