@@ -31,3 +31,9 @@ def vendor_sbom_file() -> Path:
 def dynlib_sbom_file() -> Path:
     # LoadLibrary で実行時ロードされる受領ライブラリ (lib 無し・リンクしない) の SBOM
     return FIXTURES / "dynlib-0.5.0.spdx.json"
+
+
+@pytest.fixture
+def extlib_sbom_file() -> Path:
+    # タグバリュー形式でのみ受領したライブラリの SBOM (JSON 版は存在しない)
+    return FIXTURES / "extlib-3.1.0.spdx"

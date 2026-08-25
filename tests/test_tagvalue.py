@@ -9,7 +9,11 @@
 
 import pytest
 
-from sbomgen.tagvalue import dumps_tag_value, retarget_external_refs
+from sbomgen.tagvalue import (
+    dumps_tag_value,
+    loads_tag_value,
+    retarget_external_refs,
+)
 
 DOC = {
     "spdxVersion": "SPDX-2.3",
@@ -320,3 +324,59 @@ class TestSpdxToolsRoundTrip:
         assert runtime.comment == (
             "Loaded at runtime via LoadLibrary; not import-linked."
         )
+
+
+class TestLoadsTagValue:
+    """タグバリュー形式の SPDX ドキュメントを JSON と同じ dict 表現に読み込む。
+
+    受領 SBOM がタグバリューでのみ提供される場合に使う。必要なのは
+    参照を張るための最小限 (DocumentNamespace / Package / Relationship)。
+    """
+
+    @pytest.fixture
+    def doc(self, extlib_sbom_file):
+        return loads_tag_value(extlib_sbom_file.read_text(encoding="utf-8"))
+
+    def test_document_namespace(self, doc):
+        assert doc["documentNamespace"] == (
+            "https://extvendor.example.net/spdxdocs/"
+            "extlib-3.1.0-66666666-7777-8888-9999-aaaaaaaaaaaa"
+        )
+
+    def test_packages_keep_name_and_spdxid(self, doc):
+        assert [(p["name"], p["SPDXID"]) for p in doc["packages"]] == [
+            ("zlib", "SPDXRef-Package-extlib-zlib"),
+            ("extlib", "SPDXRef-Package-extlib"),
+        ]
+
+    def test_file_section_is_not_a_package(self, doc):
+        # FileName の直後の SPDXID を Package として拾わない
+        assert all(
+            p["SPDXID"] != "SPDXRef-File-extlib-dll" for p in doc["packages"]
+        )
+
+    def test_relationships(self, doc):
+        assert {
+            "spdxElementId": "SPDXRef-DOCUMENT",
+            "relationshipType": "DESCRIBES",
+            "relatedSpdxElement": "SPDXRef-Package-extlib",
+        } in doc["relationships"]
+
+    def test_text_block_is_skipped(self, doc):
+        # <text> ブロック内のタグに見える行は解析しない
+        assert all(p["name"] != "not-a-package" for p in doc["packages"])
+        assert "must-not-be-parsed" not in doc["documentNamespace"]
+
+    def test_round_trip_with_dumps(self):
+        # 自分で書いたタグバリューを読み戻せる
+        parsed = loads_tag_value(dumps_tag_value(DOC))
+        assert parsed["documentNamespace"] == DOC["documentNamespace"]
+        assert [(p["name"], p["SPDXID"]) for p in parsed["packages"]] == [
+            (p["name"], p["SPDXID"]) for p in DOC["packages"]
+        ]
+        for rel in DOC["relationships"]:
+            assert {
+                "spdxElementId": rel["spdxElementId"],
+                "relationshipType": rel["relationshipType"],
+                "relatedSpdxElement": rel["relatedSpdxElement"],
+            } in parsed["relationships"]

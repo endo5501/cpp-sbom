@@ -23,7 +23,7 @@ def make_fake_binary(bin_dir: Path, filename: str) -> Path:
 
 
 @pytest.fixture
-def manifest(tmp_path, qt_sbom_dir, vendor_sbom_file, dynlib_sbom_file):
+def manifest(tmp_path, qt_sbom_dir, vendor_sbom_file, dynlib_sbom_file, extlib_sbom_file):
     """実プロジェクト構成を模したビルドマニフェスト (CMake の file(GENERATE) 出力相当)"""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -79,7 +79,13 @@ def manifest(tmp_path, qt_sbom_dir, vendor_sbom_file, dynlib_sbom_file):
                 "repo": "gui1lib",
                 "version": "2.0.1",
                 "file": str(files["gui1lib"]),
-                "links": ["Qt6::Core", "Qt6::Widgets", "Qt6::Xml"],
+                # Extlib は SBOM をタグバリュー形式でのみ受領したライブラリ
+                "links": [
+                    "Qt6::Core",
+                    "Qt6::Widgets",
+                    "Qt6::Xml",
+                    "Extlib::extlib",
+                ],
             },
             {
                 "name": "gui2lib",
@@ -142,6 +148,7 @@ def manifest(tmp_path, qt_sbom_dir, vendor_sbom_file, dynlib_sbom_file):
         "externals": {
             "Vendorlib::vendorlib": {"spdx_document": str(vendor_sbom_file)},
             "Dynlib::dynlib": {"spdx_document": str(dynlib_sbom_file)},
+            "Extlib::extlib": {"spdx_document": str(extlib_sbom_file)},
         },
         "licenses": [
             {
@@ -359,6 +366,74 @@ class TestVendorRelations:
             "SPDXRef-Package-app1",
             "DocumentRef-vendorlib:SPDXRef-Package-vendorlib",
         ) in links
+
+
+class TestTagValueReceivedSbom:
+    """受領 SBOM がタグバリュー形式 (.spdx) の場合も JSON と同じように扱える。
+
+    他社から受領する SBOM は JSON (.spdx.json) とは限らず、Qt 同梱 SBOM の
+    ようにタグバリューだけのこともある。形式は拡張子ではなく中身で判別する。
+    """
+
+    def test_json_document_references_tag_value_received_sbom(
+        self, generated, extlib_sbom_file
+    ):
+        doc = load_doc(generated, "gui1lib-2.0.1.spdx.json")
+
+        refs = external_refs_of(doc)
+        assert "DocumentRef-extlib" in refs
+        ref = refs["DocumentRef-extlib"]
+        assert ref["spdxDocument"] == (
+            "https://extvendor.example.net/spdxdocs/"
+            "extlib-3.1.0-66666666-7777-8888-9999-aaaaaaaaaaaa"
+        )
+        assert ref["checksum"]["checksumValue"] == sha1_of(extlib_sbom_file)
+
+    def test_root_package_resolved_from_describes_relationship(self, generated):
+        # タグバリューには documentDescribes 配列が無いので
+        # "Relationship: SPDXRef-DOCUMENT DESCRIBES ..." から解決する
+        # (先頭の Package は同梱の zlib であってルートではない)
+        doc = load_doc(generated, "gui1lib-2.0.1.spdx.json")
+        links = relationships_of(doc, "DYNAMIC_LINK")
+        assert (
+            "SPDXRef-Package-gui1lib",
+            "DocumentRef-extlib:SPDXRef-Package-extlib",
+        ) in links
+
+    def test_text_block_contents_are_not_parsed_as_tags(self, generated):
+        # <text> ブロック内にタグに見える行があっても解析対象にしない
+        doc = load_doc(generated, "gui1lib-2.0.1.spdx.json")
+        refs = external_refs_of(doc)
+        assert "DocumentRef-not-a-package" not in refs
+        assert all(
+            "must-not-be-parsed" not in ref["spdxDocument"] for ref in refs.values()
+        )
+
+    def test_received_tag_value_sbom_ref_identical_in_both_formats(
+        self, generated, extlib_sbom_file
+    ):
+        # 受領 SBOM はタグバリュー 1 ファイルしかない → 両形式で同じ SHA1
+        tv_refs = tag_value_external_refs(generated / "gui1lib-2.0.1.spdx")
+        json_refs = external_refs_of(load_doc(generated, "gui1lib-2.0.1.spdx.json"))
+        assert tv_refs["DocumentRef-extlib"][1] == sha1_of(extlib_sbom_file)
+        assert (
+            json_refs["DocumentRef-extlib"]["checksum"]["checksumValue"]
+            == sha1_of(extlib_sbom_file)
+        )
+        assert (
+            tv_refs["DocumentRef-extlib"][0]
+            == json_refs["DocumentRef-extlib"]["spdxDocument"]
+        )
+
+    def test_product_document_includes_tag_value_received_sbom(self, generated):
+        doc = load_doc(generated, "product-app1-1.0.0.spdx.json")
+        refs = external_refs_of(doc)
+        assert "DocumentRef-extlib" in refs
+        depends = relationships_of(doc, "DEPENDS_ON")
+        assert (
+            "SPDXRef-Package-product-app1",
+            "DocumentRef-extlib:SPDXRef-Package-extlib",
+        ) in depends
 
 
 class TestRuntimeDependencies:
