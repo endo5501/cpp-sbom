@@ -34,6 +34,13 @@
 #                                      独自ライセンス定義。参照するドキュメントに
 #                                      hasExtractedLicensingInfos として埋め込まれる
 #   sbom_add_product(NAME <n> VERSION <v> ROOT_TARGETS <tgts...>)
+#                                      製品を定義する。ROOT_TARGETS には
+#                                      自前ビルドの成果物ターゲットのほか、
+#                                      リンクも実行時ロードもしないが製品に
+#                                      同梱する受領バイナリ (SBOM_SPDX_DOCUMENT
+#                                      付きの IMPORTED GLOBAL ターゲット) も
+#                                      並べられる。ルートは CONTAINS、そこから
+#                                      辿った依存は DEPENDS_ON になる
 #   sbom_finalize(SUPPLIER <org> SUPPLIER_URL <url> [OUTPUT_DIR <dir>]
 #                 [NAMESPACE_BASE <uri>] [QT_SBOM_DIR <dir>])
 #
@@ -219,6 +226,16 @@ endfunction()
 
 # 「用途による組み合わせ」= 製品を定義する。製品ごとに、構成リポジトリの
 # SBOM を ExternalDocumentRef で束ねる製品 SBOM が生成される。
+#
+# ROOT_TARGETS には自前ビルドの成果物ターゲットに加え、受領バイナリの
+# IMPORTED ターゲット (SBOM_SPDX_DOCUMENT 付き) も並べられる — リンクも
+# 実行時ロードもしないが製品に同梱する実行ファイル等がこれにあたる。
+# リンクグラフに現れないため sbom_add_target の走査では拾えないので、
+# ここで externals として収集する。
+#
+# 注意: IMPORTED ターゲットは GLOBAL を付けない限りディレクトリスコープ
+# なので、この関数を呼ぶスコープから見えている必要がある
+# (add_executable(... IMPORTED GLOBAL) + トップレベルでの find_package)。
 function(sbom_add_product)
     cmake_parse_arguments(PARSE_ARGV 0 ARG "" "NAME;VERSION" "ROOT_TARGETS")
     if(NOT ARG_NAME OR NOT ARG_ROOT_TARGETS)
@@ -227,6 +244,35 @@ function(sbom_add_product)
     if(NOT ARG_VERSION)
         set(ARG_VERSION "0")
     endif()
+
+    # ---- ルート構成要素の解決 --------------------------------------------
+    get_property(_known_externals GLOBAL PROPERTY SBOM_EXTERNALS)
+    set(_external_keys "")
+    foreach(_known IN LISTS _known_externals)
+        string(REPLACE "|" ";" _parts "${_known}")
+        list(GET _parts 0 _key)
+        list(APPEND _external_keys "${_key}")
+    endforeach()
+
+    foreach(_root IN LISTS ARG_ROOT_TARGETS)
+        if(TARGET ${_root})
+            # 受領バイナリなら受領 SBOM を externals として登録する。
+            # 自前ビルドの成果物は sbom_add_target 済みなので何もしない。
+            get_target_property(_ext_doc ${_root} SBOM_SPDX_DOCUMENT)
+            if(_ext_doc)
+                set_property(GLOBAL APPEND PROPERTY SBOM_EXTERNALS
+                    "${_root}|${_ext_doc}")
+            endif()
+        elseif(NOT "${_root}" IN_LIST _external_keys)
+            message(FATAL_ERROR
+                "sbom_add_product: product '${ARG_NAME}' root target '${_root}' "
+                "is not a target visible here and is not a registered received "
+                "SBOM. If it is a received binary, define it with "
+                "add_executable/add_library(... IMPORTED GLOBAL) and call "
+                "find_package() before sbom_add_product (IMPORTED targets are "
+                "directory-scoped without GLOBAL).")
+        endif()
+    endforeach()
     string(REPLACE ";" "," _roots "${ARG_ROOT_TARGETS}")
     set_property(GLOBAL APPEND PROPERTY SBOM_PRODUCTS
         "${ARG_NAME}|${ARG_VERSION}|${_roots}")

@@ -15,6 +15,7 @@ Relation、CI 自動化(Jenkinsfile)のすべてを検証済み。
 | 生成方式 | 自作 CMake モジュール + Python(標準ライブラリのみ) | パッケージマネージャ不使用の C++ ビルドで成果物 SBOM を生成できる既製ツールが存在しない(sbom-tool/cdxgen/Syft いずれも不適)。必要な情報はすべて CMake が保持している |
 | Qt との Relation | Qt 同梱のタグバリュー `.spdx` をパースし、`Qt6::Core` 等を PackageName 照合で SPDXID に解決 | SPDXID の命名規則(`qt-module-`)は Qt 内部実装のため主キーにしない。SHA1 は生成のたびに実ファイルから計算(自分の出力形式に合わせて Qt の `.spdx` / `.spdx.json` を選ぶ) |
 | 受領 SBOM | IMPORTED ターゲットの `SBOM_SPDX_DOCUMENT` プロパティで紐付け | ライブラリの Config.cmake が受領 SBOM の場所を知っている、が自然なモデル |
+| 製品に同梱するだけの受領バイナリ | `sbom_add_product` の `ROOT_TARGETS` に IMPORTED ターゲットを直接並べる | リンクも実行時ロードもしないツール等はどのリンクグラフにも現れない。製品の直接構成要素として宣言し、製品 SBOM に `CONTAINS` で載せる |
 | 実行時ロード (LoadLibrary) のライブラリ | `sbom_add_runtime_dependency` で明示宣言 | リンクせずロードする DLL はリンクグラフに現れず `LINK_LIBRARIES` 走査で拾えない。受領ライブラリ (dynlib) は受領 SBOM へ、自前ビルドのプラグイン (pluginlib) は生成されるリポジトリドキュメントへ参照を張り、`DYNAMIC_LINK` + `RelationshipComment` でリンク時依存と区別する |
 
 ## 生成される SBOM
@@ -76,6 +77,9 @@ SBOM-Generation-Context: build       # CMake のリンクグラフから生成 =
   リンク時依存と区別する `RelationshipComment` 付き(製品 SBOM の推移的閉包にも
   含まれる)。参照先は受領ライブラリなら受領 SBOM、自前ビルドなら生成される
   リポジトリドキュメント(同一リポジトリ内ならドキュメント内 `DYNAMIC_LINK`)
+- 製品 SBOM は `ROOT_TARGETS` に直接並べた構成要素を `CONTAINS`(製品が同梱して
+  いるもの)、そこからリンク / 実行時ロードで辿り着いた依存を `DEPENDS_ON` として
+  区別する
 - 記録するのは各ターゲットの**直接依存のみ**。推移的依存は SBOM の連鎖で辿る
 
 各 Package には主用途 `PrimaryPackagePurpose`(JSON では `primaryPackagePurpose`)を
@@ -168,6 +172,41 @@ sbom_add_runtime_dependency(app2 TARGETS pluginlib)
 ([dynlib/cmake/DynlibConfig.cmake](dynlib/cmake/DynlibConfig.cmake) /
 [pluginlib/CMakeLists.txt](pluginlib/CMakeLists.txt) /
 [app2/CMakeLists.txt](app2/CMakeLists.txt) 参照)。
+
+### 製品に同梱するだけの受領バイナリ(別部署から受け取ったツール等)
+
+リンクも `LoadLibrary` もせず、製品パッケージにファイルとして同梱するだけの
+実行ファイルは、どのターゲットの `LINK_LIBRARIES` にも現れないため
+`sbom_add_target` の走査では拾えない。`sbom_add_product` の `ROOT_TARGETS` に
+IMPORTED ターゲットを直接並べて宣言する:
+
+```cmake
+# 受領側の Config.cmake — GLOBAL が必須
+add_executable(Exttool::exttool IMPORTED GLOBAL)
+set_target_properties(Exttool::exttool PROPERTIES
+    IMPORTED_LOCATION  "${_exttool_root}/bin/exttool.exe"
+    SBOM_SPDX_DOCUMENT "${_exttool_root}/sbom/exttool-1.0.0.spdx")
+
+# トップレベル
+find_package(Exttool REQUIRED)
+sbom_add_product(NAME product-app1 VERSION 1.0.0
+                 ROOT_TARGETS app1 Exttool::exttool)
+```
+
+製品 SBOM には `ExternalDocumentRef` + `CONTAINS` として載る:
+
+```
+SPDXRef-Package-product-app1 CONTAINS DocumentRef-exttool:SPDXRef-Package-exttool
+```
+
+**`IMPORTED GLOBAL` を忘れないこと。** IMPORTED ターゲットは既定でディレクトリ
+スコープなので、`GLOBAL` が無いとトップレベルの `sbom_add_product` から見えず、
+構成要素が製品 SBOM から欠落する。見えない名前を `ROOT_TARGETS` に書いた場合は
+configure 時にエラーになる
+([exttool/cmake/ExttoolConfig.cmake](exttool/cmake/ExttoolConfig.cmake) 参照)。
+
+なお、受領バイナリのチェックサムが受領 SBOM の記載と一致するかは検証していない
+(「制約・今後の課題」参照)。
 
 ### トップレベル(スーパービルド)
 
@@ -277,6 +316,8 @@ pluginlib/               自前ビルドのプラグイン DLL (リンクせず 
 vendorlib/               受領バイナリ + 受領 SBOM の模擬 (リンクして使用)
 dynlib/                  受領バイナリ + 受領 SBOM の模擬 (DLL + ヘッダのみ・
                          .lib 無し・LoadLibrary で実行時ロード)
+exttool/                 受領バイナリ + 受領 SBOM の模擬 (別部署から受領した
+                         実行ファイル・リンクもロードもせず製品に同梱するだけ)
 ```
 
 ## 2026年版 SBOM 最小要素への対応
@@ -325,6 +366,10 @@ SBOM 文書自体のデジタル署名は本ツールでは生成しない。SPD
 - ninja 単一コンフィグ前提(Multi-Config を使う場合はマニフェストの per-config 化が必要)
 - コード署名する場合は署名後に SBOM のハッシュを更新すること(`rehash_sbom.py`。上記「コード署名する場合」参照)
 - 再ハッシュはファイル名で署名済みバイナリを照合する(同一ビルド内で成果物ファイル名が一意である前提)
+- 受領バイナリのチェックサム検証は未実装 — 受領 SBOM に記載されたルート
+  パッケージのチェックサムと、実際に同梱するバイナリとの照合は行っていない
+  (`verify_sbom.py` が照合するのは自社ビルド成果物のみ)。受領物の取り違えを
+  検出できる唯一の仕掛けなので、追加を検討する
 - SBOM の作成日時は生成のたびに変わる(完全な再現性が必要なら `SOURCE_DATE_EPOCH` 対応を検討)
 - Qt がユーザプロジェクト向け SBOM 公開 API を提供したら移行を検討
   (現状は `_qt_internal_*` の内部 API のみ。本実験の CMake API は薄く保っている)

@@ -112,6 +112,15 @@ def _package_id(name: str) -> str:
     return f"SPDXRef-Package-{_sanitize_id(name)}"
 
 
+def _product_relationship(name: str, roots: set[str]) -> str:
+    """製品パッケージから構成要素への Relationship 種別。
+
+    ROOT_TARGETS に直接並べた構成要素は製品が同梱しているもの -> CONTAINS。
+    そこからリンク / 実行時ロードで辿り着いた依存 -> DEPENDS_ON。
+    """
+    return "CONTAINS" if name in roots else "DEPENDS_ON"
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -576,9 +585,21 @@ class _Generator:
 
     # ---- 製品ドキュメント ------------------------------------------------
 
-    def _product_closure(self, root_targets: list[str]) -> tuple[list[dict], list[str]]:
+    def _product_closure(
+        self, product_name: str, root_targets: list[str]
+    ) -> tuple[list[dict], list[str], set[str]]:
         """ルートから直接依存を辿った推移的閉包
-        -> (成果物ターゲット列, 受領 SBOM リンク名列)"""
+        -> (成果物ターゲット列, 受領 SBOM リンク名列, ルート名の集合)
+
+        ルートは製品が同梱する構成要素 (CONTAINS)、そこから辿り着いた依存は
+        DEPENDS_ON と区別するため、ルート名の集合も返す。
+
+        ルートは必ず解決できなければならない — 解決できないルートは製品から
+        構成要素が丸ごと欠落することを意味するので、黙って捨てずにエラーに
+        する。閉組の途中で現れる未知の名前 (Qt6::Core 等、SBOM 対象外の
+        リンク先) は従来どおり無視する。
+        """
+        roots = set(root_targets)
         artifacts: list[dict] = []
         received: list[str] = []
         seen: set[str] = set()
@@ -593,12 +614,20 @@ class _Generator:
                 continue
             t = self.targets.get(name)
             if t is None:
+                if name in roots:
+                    raise ValueError(
+                        f"product '{product_name}': root target '{name}' is neither "
+                        "a registered target (sbom_add_target) nor a received SBOM "
+                        "(externals). If it is a received binary, make sure its "
+                        "SBOM_SPDX_DOCUMENT property is visible where "
+                        "sbom_add_product is called (IMPORTED GLOBAL)."
+                    )
                 continue
             if t["type"] in _ARTIFACT_TYPES:
                 artifacts.append(t)
             queue.extend(t.get("links", []))
             queue.extend(t.get("runtime_deps", []))
-        return artifacts, received
+        return artifacts, received, roots
 
     def _generate_product_doc(self, product: dict) -> list[Path]:
         name = product["name"]
@@ -623,21 +652,25 @@ class _Generator:
         )
         doc.add_relationship("SPDXRef-DOCUMENT", "DESCRIBES", product_pkg_id)
 
-        artifacts, received_names = self._product_closure(product["root_targets"])
+        artifacts, received_names, roots = self._product_closure(
+            name, product["root_targets"]
+        )
         for target in artifacts:
             info = self.generated[target["repo"]]
             doc_ref = f"DocumentRef-{_sanitize_id(target['repo'])}"
             doc.add_external_ref(doc_ref, info["namespace"], info["sha1"])
             doc.add_relationship(
                 product_pkg_id,
-                "DEPENDS_ON",
+                _product_relationship(target["name"], roots),
                 f"{doc_ref}:{_package_id(target['name'])}",
             )
         for link_name in received_names:
             r = self.received[link_name]
             doc.add_external_ref(r.doc_ref_id, r.namespace, r.sha1)
             doc.add_relationship(
-                product_pkg_id, "DEPENDS_ON", f"{r.doc_ref_id}:{r.root_package_id}"
+                product_pkg_id,
+                _product_relationship(link_name, roots),
+                f"{r.doc_ref_id}:{r.root_package_id}",
             )
 
         self._embed_referenced_license_defs(doc)

@@ -22,6 +22,12 @@ set(Vendorlib_DIR ${CMAKE_CURRENT_SOURCE_DIR}/vendorlib/cmake)
 # 受領ライブラリ (dynlib: DLL + ヘッダのみ・LoadLibrary で実行時ロード) の Config パッケージ
 set(Dynlib_DIR ${CMAKE_CURRENT_SOURCE_DIR}/dynlib/cmake)
 
+# 受領ツール (exttool: 別部署から受け取り、製品に同梱するだけの実行ファイル)。
+# リンクも実行時ロードもしないためリンクグラフに現れない — IMPORTED GLOBAL で
+# 定義し、トップレベルで find_package してから ROOT_TARGETS に並べる。
+set(Exttool_DIR ${CMAKE_CURRENT_SOURCE_DIR}/exttool/cmake)
+find_package(Exttool REQUIRED)
+
 # SBOM 生成モジュール
 include(Sbom)
 
@@ -43,7 +49,8 @@ add_subdirectory(app2)
 add_subdirectory(service)
 
 # 「用途による組み合わせ」ごとの製品 SBOM
-sbom_add_product(NAME product-app1    VERSION 1.0.0 ROOT_TARGETS app1)
+sbom_add_product(NAME product-app1    VERSION 1.0.0
+                 ROOT_TARGETS app1 Exttool::exttool)
 sbom_add_product(NAME product-app2    VERSION 1.0.0 ROOT_TARGETS app2)
 sbom_add_product(NAME product-service VERSION 1.0.0 ROOT_TARGETS service)
 
