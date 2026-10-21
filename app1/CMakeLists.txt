@@ -19,5 +19,7 @@ if(COMMAND sbom_add_target)
         LICENSE_DECLARED  "LicenseRef-MyCompany-Proprietary"
         LICENSE_CONCLUDED "LicenseRef-MyCompany-Proprietary"
         COPYRIGHT         "Copyright (c) 2026 Example Corp"
+        # 明示 purl の例 (未指定なら PURL_NAMESPACE から自動生成される)
+        PURL              "pkg:generic/example-corp/app1@${PROJECT_VERSION}?os=windows&arch=x64"
     )
 endif()

@@ -57,4 +57,6 @@ sbom_add_product(NAME product-service VERSION 1.0.0 ROOT_TARGETS service)
 sbom_finalize(
     SUPPLIER      "Organization: Example Corp"
     SUPPLIER_URL  "https://sbom.example.com"
+    # PURL 未指定の自社成果物・製品に pkg:generic/example-corp/<name>@<version> を付与
+    PURL_NAMESPACE "example-corp"
 )

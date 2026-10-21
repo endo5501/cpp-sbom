@@ -34,6 +34,7 @@ import re
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import quote
 
 from .qt_sbom import QtSbomIndex
 from .tagvalue import dumps_tag_value, loads_tag_value, retarget_external_refs
@@ -119,6 +120,37 @@ def _product_relationship(name: str, roots: set[str]) -> str:
     そこからリンク / 実行時ロードで辿り着いた依存 -> DEPENDS_ON。
     """
     return "CONTAINS" if name in roots else "DEPENDS_ON"
+
+
+# purl の最低限の形式: pkg:<type>/<name...> (type は英字始まり)
+_PURL_FORM = re.compile(r"^pkg:[A-Za-z][A-Za-z0-9.+\-]*/[^/]")
+# purl 各要素の percent-encode で素通しする文字 (英数は quote が常に素通し)
+_PURL_SAFE = ".-_~"
+
+
+def _purl_external_ref(locator: str) -> dict:
+    return {
+        "referenceCategory": "PACKAGE_MANAGER",
+        "referenceType": "purl",
+        "referenceLocator": locator,
+    }
+
+
+def _resolve_purl(
+    explicit: str | None, namespace: str | None, name: str, version: str | None
+) -> str | None:
+    """明示 purl > PURL_NAMESPACE からの自動生成 (pkg:generic) > なし"""
+    if explicit:
+        if not _PURL_FORM.match(explicit):
+            raise ValueError(f"invalid purl for {name!r}: {explicit!r}")
+        return explicit
+    if not namespace:
+        return None
+    segments = [quote(seg, safe=_PURL_SAFE) for seg in namespace.split("/") if seg]
+    purl = "pkg:generic/" + "/".join([*segments, quote(name, safe=_PURL_SAFE)])
+    if version and version != "NOASSERTION":
+        purl += "@" + quote(version, safe=_PURL_SAFE)
+    return purl
 
 
 def _now_iso() -> str:
@@ -281,6 +313,8 @@ class _Generator:
         self.namespace_base: str = manifest["namespace_base"].rstrip("/")
         self.build_id: str = str(manifest.get("build_id", "local"))
         self.creators = [self.supplier, f"Tool: {TOOL_NAME}-{TOOL_VERSION}"]
+        # 自社成果物・製品の purl 自動生成 (pkg:generic/<ns>/<name>@<version>)
+        self.purl_namespace: str | None = manifest.get("purl_namespace") or None
 
         # 独自ライセンス定義 (LicenseRef-*) — 参照するドキュメントに埋め込む
         self.license_defs: dict[str, dict] = {}
@@ -380,13 +414,7 @@ class _Generator:
             pkg["versionInfo"] = describe["version"]
         external_refs = []
         if describe.get("purl"):
-            external_refs.append(
-                {
-                    "referenceCategory": "PACKAGE_MANAGER",
-                    "referenceType": "purl",
-                    "referenceLocator": describe["purl"],
-                }
-            )
+            external_refs.append(_purl_external_ref(describe["purl"]))
         if describe.get("cpe"):
             external_refs.append(
                 {
@@ -420,6 +448,11 @@ class _Generator:
         purpose = _PURPOSE_BY_TARGET_TYPE.get(target["type"])
         if purpose:
             pkg["primaryPackagePurpose"] = purpose
+        purl = _resolve_purl(
+            target.get("purl"), self.purl_namespace, target["name"], target.get("version")
+        )
+        if purl:
+            pkg["externalRefs"] = [_purl_external_ref(purl)]
         return pkg
 
     def _add_link(
@@ -636,20 +669,22 @@ class _Generator:
         doc = _DocBuilder(doc_name, self._namespace(doc_name), self.creators)
 
         product_pkg_id = _package_id(name)
-        doc.add_package(
-            {
-                "name": name,
-                "SPDXID": product_pkg_id,
-                "versionInfo": version,
-                "supplier": self.supplier,
-                "downloadLocation": "NOASSERTION",
-                "filesAnalyzed": False,
-                "licenseConcluded": "NOASSERTION",
-                "licenseDeclared": "NOASSERTION",
-                "copyrightText": "NOASSERTION",
-                "primaryPackagePurpose": _PRODUCT_PURPOSE,
-            }
-        )
+        product_pkg = {
+            "name": name,
+            "SPDXID": product_pkg_id,
+            "versionInfo": version,
+            "supplier": self.supplier,
+            "downloadLocation": "NOASSERTION",
+            "filesAnalyzed": False,
+            "licenseConcluded": "NOASSERTION",
+            "licenseDeclared": "NOASSERTION",
+            "copyrightText": "NOASSERTION",
+            "primaryPackagePurpose": _PRODUCT_PURPOSE,
+        }
+        purl = _resolve_purl(product.get("purl"), self.purl_namespace, name, version)
+        if purl:
+            product_pkg["externalRefs"] = [_purl_external_ref(purl)]
+        doc.add_package(product_pkg)
         doc.add_relationship("SPDXRef-DOCUMENT", "DESCRIBES", product_pkg_id)
 
         artifacts, received_names, roots = self._product_closure(

@@ -110,9 +110,19 @@ if(COMMAND sbom_add_target)   # SBOM 環境なしでも単独ビルド可能
         LICENSE_DECLARED  "LicenseRef-MyCompany-Proprietary"   # 省略時 NOASSERTION
         LICENSE_CONCLUDED "LicenseRef-MyCompany-Proprietary"
         COPYRIGHT         "Copyright (c) 2026 Example Corp"
+        PURL              "pkg:generic/example-corp/corelib@1.2.0"  # 省略可 (下記)
     )
 endif()
 ```
+
+自社成果物 (EXE/DLL) と製品の purl は次の優先順で決まり、SPDX の
+`externalRefs` (`PACKAGE_MANAGER` / `purl`) として出力される。
+
+1. `sbom_add_target(... PURL <purl>)` / `sbom_add_product(... PURL <purl>)` の明示指定
+   (`pkg:<type>/...` 形式でなければ構成時エラー)
+2. `sbom_finalize(... PURL_NAMESPACE <ns>)` 指定時は自動生成
+   `pkg:generic/<ns>/<name>@<version>` (各要素は percent-encode、version 空なら `@` 省略)
+3. どちらも無ければ purl なし
 
 静的リンクされる OSS には `sbom_describe_package(sqlite NAME "SQLite" VERSION "3.53.3" LICENSE "blessing" ...)`。
 `PURL` (パッケージ識別子) に加え `CPE` (脆弱性照合用の CPE 2.3、例
@@ -223,7 +233,8 @@ sbom_define_license(
 
 add_subdirectory(...)
 sbom_add_product(NAME product-app1 VERSION 1.0.0 ROOT_TARGETS app1)
-sbom_finalize(SUPPLIER "Organization: Example Corp" SUPPLIER_URL "https://sbom.example.com")
+sbom_finalize(SUPPLIER "Organization: Example Corp" SUPPLIER_URL "https://sbom.example.com"
+              PURL_NAMESPACE "example-corp")   # 任意: purl 自動生成
 ```
 
 ### ビルドと生成
@@ -334,7 +345,7 @@ CISA・NSA・FBI・経産省など各国機関共同の「2026 ソフトウェ�
 | コンポーネント名・バージョン・提供主体 | Package の `name` / `versionInfo` / `supplier`(不明時は `NOASSERTION` を明示) |
 | コンポーネントの主用途 | `primaryPackagePurpose`(`APPLICATION` / `LIBRARY`。ターゲット種別から導出 — 上記) |
 | ハッシュ値・アルゴリズム | 成果物に SHA1 + SHA256(IANA 名)。署名後は rehash で実ファイルに一致させる |
-| 識別子 | 自社成果物 = DocumentNamespace + SPDXID。OSS = PURL / CPE(`sbom_describe_package`) |
+| 識別子 | 自社成果物・製品 = DocumentNamespace + SPDXID + PURL (明示 `PURL` / `PURL_NAMESPACE` 自動生成)。OSS = PURL / CPE(`sbom_describe_package`) |
 | ライセンス | `licenseConcluded/Declared` + 独自ライセンスは `hasExtractedLicensingInfos` で本文埋め込み |
 | 依存関係 / カバレッジ | 直接依存 + SBOM 連鎖(下記「カバレッジの範囲」) |
 | 機械処理可能なデータ | SPDX 2.3 の JSON + タグバリュー両形式 |

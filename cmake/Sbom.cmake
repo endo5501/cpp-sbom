@@ -8,7 +8,9 @@
 #   sbom_add_target(<tgt>
 #       [LICENSE_DECLARED <SPDX式>]    宣言ライセンス (LicenseRef-* 可)
 #       [LICENSE_CONCLUDED <SPDX式>]   結論ライセンス
-#       [COPYRIGHT <text>])            著作権表記
+#       [COPYRIGHT <text>]             著作権表記
+#       [PURL <purl>])                 purl (未指定時は sbom_finalize の
+#                                      PURL_NAMESPACE から自動生成)
 #                                      EXE/DLL を SBOM 対象として登録
 #   sbom_describe_package(<tgt> ...)   静的リンクされる OSS のメタデータ宣言
 #   sbom_declare_external(<tgt> SPDX_DOCUMENT <path>)
@@ -33,7 +35,7 @@
 #       [NAME <表示名>] TEXT <本文> | TEXT_FILE <パス>)
 #                                      独自ライセンス定義。参照するドキュメントに
 #                                      hasExtractedLicensingInfos として埋め込まれる
-#   sbom_add_product(NAME <n> VERSION <v> ROOT_TARGETS <tgts...>)
+#   sbom_add_product(NAME <n> VERSION <v> [PURL <purl>] ROOT_TARGETS <tgts...>)
 #                                      製品を定義する。ROOT_TARGETS には
 #                                      自前ビルドの成果物ターゲットのほか、
 #                                      リンクも実行時ロードもしないが製品に
@@ -42,7 +44,11 @@
 #                                      並べられる。ルートは CONTAINS、そこから
 #                                      辿った依存は DEPENDS_ON になる
 #   sbom_finalize(SUPPLIER <org> SUPPLIER_URL <url> [OUTPUT_DIR <dir>]
-#                 [NAMESPACE_BASE <uri>] [QT_SBOM_DIR <dir>])
+#                 [NAMESPACE_BASE <uri>] [QT_SBOM_DIR <dir>]
+#                 [PURL_NAMESPACE <ns>])
+#                                      PURL_NAMESPACE 指定時、PURL 未指定の
+#                                      自社成果物・製品に
+#                                      pkg:generic/<ns>/<name>@<version> を付与
 #
 # `ninja sbom` (または cmake --build . --target sbom) で全成果物のビルド後に
 # Python 生成器 (scripts/generate_sbom.py, 標準ライブラリのみ) を実行する。
@@ -75,6 +81,14 @@ function(_sbom_json_escape out_var input)
     set(${out_var} "${_escaped}" PARENT_SCOPE)
 endfunction()
 
+# 明示指定 purl の簡易形式チェック (pkg:<type>/<name...>)
+function(_sbom_check_purl caller purl)
+    if(purl AND NOT purl MATCHES "^pkg:[A-Za-z][A-Za-z0-9.+-]*/[^/]")
+        message(FATAL_ERROR "${caller}: invalid PURL '${purl}' "
+            "(expected pkg:<type>/<namespace>/<name>@<version>)")
+    endif()
+endfunction()
+
 # EXE/DLL を SBOM 対象として登録する。
 # リポジトリ名 = 呼び出し元の PROJECT_NAME、バージョン = PROJECT_VERSION。
 # 受領 SBOM 付きの IMPORTED ターゲット (Vendorlib 等) はディレクトリスコープの
@@ -82,13 +96,15 @@ endfunction()
 # で externals として収集する。
 function(sbom_add_target target)
     cmake_parse_arguments(PARSE_ARGV 1 ARG
-        "" "LICENSE_DECLARED;LICENSE_CONCLUDED;COPYRIGHT" "")
+        "" "LICENSE_DECLARED;LICENSE_CONCLUDED;COPYRIGHT;PURL" "")
+    _sbom_check_purl(sbom_add_target "${ARG_PURL}")
     set_target_properties(${target} PROPERTIES
         SBOM_REPO               "${PROJECT_NAME}"
         SBOM_VERSION            "${PROJECT_VERSION}"
         SBOM_LICENSE_DECLARED   "${ARG_LICENSE_DECLARED}"
         SBOM_LICENSE_CONCLUDED  "${ARG_LICENSE_CONCLUDED}"
         SBOM_COPYRIGHT          "${ARG_COPYRIGHT}"
+        SBOM_PURL               "${ARG_PURL}"
     )
     set_property(GLOBAL APPEND PROPERTY SBOM_TARGETS ${target})
 
@@ -237,10 +253,11 @@ endfunction()
 # なので、この関数を呼ぶスコープから見えている必要がある
 # (add_executable(... IMPORTED GLOBAL) + トップレベルでの find_package)。
 function(sbom_add_product)
-    cmake_parse_arguments(PARSE_ARGV 0 ARG "" "NAME;VERSION" "ROOT_TARGETS")
+    cmake_parse_arguments(PARSE_ARGV 0 ARG "" "NAME;VERSION;PURL" "ROOT_TARGETS")
     if(NOT ARG_NAME OR NOT ARG_ROOT_TARGETS)
         message(FATAL_ERROR "sbom_add_product: NAME and ROOT_TARGETS are required")
     endif()
+    _sbom_check_purl(sbom_add_product "${ARG_PURL}")
     if(NOT ARG_VERSION)
         set(ARG_VERSION "0")
     endif()
@@ -276,6 +293,8 @@ function(sbom_add_product)
     string(REPLACE ";" "," _roots "${ARG_ROOT_TARGETS}")
     set_property(GLOBAL APPEND PROPERTY SBOM_PRODUCTS
         "${ARG_NAME}|${ARG_VERSION}|${_roots}")
+    # purl は "|" 区切りに混ぜず製品名キーの別プロパティに持つ
+    set_property(GLOBAL PROPERTY "SBOM_PRODUCT_PURL_${ARG_NAME}" "${ARG_PURL}")
 endfunction()
 
 # Qt インストールの sbom ディレクトリを探す (Qt6_DIR から導出 + フォールバック)
@@ -311,7 +330,7 @@ endfunction()
 # 全登録情報からマニフェスト JSON を生成し、`sbom` カスタムターゲットを定義する
 function(sbom_finalize)
     cmake_parse_arguments(PARSE_ARGV 0 ARG
-        "" "SUPPLIER;SUPPLIER_URL;NAMESPACE_BASE;OUTPUT_DIR;QT_SBOM_DIR" "")
+        "" "SUPPLIER;SUPPLIER_URL;NAMESPACE_BASE;OUTPUT_DIR;QT_SBOM_DIR;PURL_NAMESPACE" "")
 
     if(NOT ARG_SUPPLIER)
         message(FATAL_ERROR "sbom_finalize: SUPPLIER is required")
@@ -328,6 +347,7 @@ function(sbom_finalize)
     if(NOT ARG_QT_SBOM_DIR)
         _sbom_find_qt_sbom_dir(ARG_QT_SBOM_DIR)
     endif()
+    _sbom_json_escape(_purl_namespace "${ARG_PURL_NAMESPACE}")
 
     get_property(_targets GLOBAL PROPERTY SBOM_TARGETS)
     if(NOT _targets)
@@ -435,6 +455,12 @@ function(sbom_finalize)
                 string(APPEND _license_fields
                     "      \"copyright\": \"${_value}\",\n")
             endif()
+            get_target_property(_purl ${_tgt} SBOM_PURL)
+            if(_purl)
+                _sbom_json_escape(_value "${_purl}")
+                string(APPEND _license_fields
+                    "      \"purl\": \"${_value}\",\n")
+            endif()
 
             # EXE / DLL: 出力ファイルは generate 段階のジェネレータ式で解決
             string(APPEND _target_entries
@@ -485,8 +511,15 @@ function(sbom_finalize)
         list(GET _parts 2 _p_roots)
         string(REPLACE "," ";" _p_roots "${_p_roots}")
         _sbom_json_string_list(_roots_json ${_p_roots})
+        get_property(_p_purl GLOBAL PROPERTY "SBOM_PRODUCT_PURL_${_p_name}")
+        set(_p_purl_field "")
+        if(_p_purl)
+            _sbom_json_escape(_p_purl "${_p_purl}")
+            set(_p_purl_field " \"purl\": \"${_p_purl}\",")
+        endif()
         string(APPEND _product_entries
             "    { \"name\": \"${_p_name}\", \"version\": \"${_p_version}\","
+            "${_p_purl_field}"
             " \"root_targets\": [${_roots_json}] },\n")
     endforeach()
 
@@ -504,6 +537,7 @@ function(sbom_finalize)
         "  \"supplier_url\": \"${ARG_SUPPLIER_URL}\",\n"
         "  \"namespace_base\": \"${ARG_NAMESPACE_BASE}\",\n"
         "  \"build_id\": \"${SBOM_BUILD_ID}\",\n"
+        "  \"purl_namespace\": \"${_purl_namespace}\",\n"
         "  \"licenses\": [\n${_license_entries}  ],\n"
         "  \"targets\": [\n${_target_entries}  ],\n"
         "  \"externals\": {\n${_external_entries}  },\n"
