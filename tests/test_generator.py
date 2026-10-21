@@ -832,6 +832,159 @@ class TestPrimaryPackagePurpose:
         assert core.splitlines().count("PrimaryPackagePurpose: LIBRARY") == 2
 
 
+def purls_of(pkg: dict) -> list[str]:
+    return [
+        r["referenceLocator"]
+        for r in pkg.get("externalRefs", [])
+        if r["referenceCategory"] == "PACKAGE_MANAGER" and r["referenceType"] == "purl"
+    ]
+
+
+class TestArtifactPurl:
+    """自社成果物 (EXE/DLL) と製品パッケージの purl (externalRefs)。
+
+    sbom_add_target / sbom_add_product の PURL で明示指定でき、未指定でも
+    sbom_finalize の PURL_NAMESPACE があれば pkg:generic/<ns>/<name>@<version>
+    を自動生成する。どちらも無ければ purl は出さない (従来互換)。
+    """
+
+    @staticmethod
+    def target(manifest: dict, name: str) -> dict:
+        return next(t for t in manifest["targets"] if t["name"] == name)
+
+    @staticmethod
+    def product(manifest: dict, name: str) -> dict:
+        return next(p for p in manifest["products"] if p["name"] == name)
+
+    def test_explicit_target_purl(self, manifest, tmp_path):
+        self.target(manifest, "app1")["purl"] = "pkg:generic/example/app1@1.0.0?os=windows"
+        out = tmp_path / "out"
+        generate_sboms(manifest, out)
+        pkg = package_by_id(load_doc(out, "app1-1.0.0.spdx.json"), "SPDXRef-Package-app1")
+        assert purls_of(pkg) == ["pkg:generic/example/app1@1.0.0?os=windows"]
+
+    def test_auto_purl_from_namespace(self, manifest, tmp_path):
+        manifest["purl_namespace"] = "example-corp"
+        out = tmp_path / "out"
+        generate_sboms(manifest, out)
+        for doc_name, name, version in [
+            ("app1-1.0.0.spdx.json", "app1", "1.0.0"),
+            ("corelib-1.2.0.spdx.json", "corelib", "1.2.0"),
+        ]:
+            pkg = package_by_id(load_doc(out, doc_name), f"SPDXRef-Package-{name}")
+            assert purls_of(pkg) == [f"pkg:generic/example-corp/{name}@{version}"]
+
+    def test_explicit_overrides_auto(self, manifest, tmp_path):
+        manifest["purl_namespace"] = "example-corp"
+        self.target(manifest, "app1")["purl"] = "pkg:generic/other/app1x@9"
+        out = tmp_path / "out"
+        generate_sboms(manifest, out)
+        pkg = package_by_id(load_doc(out, "app1-1.0.0.spdx.json"), "SPDXRef-Package-app1")
+        assert purls_of(pkg) == ["pkg:generic/other/app1x@9"]
+
+    def test_no_purl_without_namespace_or_explicit(self, generated):
+        # 従来互換: 成果物・製品パッケージには externalRefs を出さない
+        pkg = package_by_id(
+            load_doc(generated, "app1-1.0.0.spdx.json"), "SPDXRef-Package-app1"
+        )
+        assert "externalRefs" not in pkg
+        prod = package_by_id(
+            load_doc(generated, "product-app1-1.0.0.spdx.json"),
+            "SPDXRef-Package-product-app1",
+        )
+        assert "externalRefs" not in prod
+
+    def test_static_describe_purl_unchanged_with_namespace(self, manifest, tmp_path):
+        # describe (静的 OSS) の purl は namespace の影響を受けない
+        manifest["purl_namespace"] = "example-corp"
+        out = tmp_path / "out"
+        generate_sboms(manifest, out)
+        pkg = package_by_id(
+            load_doc(out, "corelib-1.2.0.spdx.json"), "SPDXRef-Package-SQLite"
+        )
+        assert purls_of(pkg) == ["pkg:generic/sqlite@3.53.3"]
+
+    def test_explicit_product_purl(self, manifest, tmp_path):
+        self.product(manifest, "product-app1")["purl"] = "pkg:generic/example/product-app1@1.0.0"
+        out = tmp_path / "out"
+        generate_sboms(manifest, out)
+        prod = package_by_id(
+            load_doc(out, "product-app1-1.0.0.spdx.json"), "SPDXRef-Package-product-app1"
+        )
+        assert purls_of(prod) == ["pkg:generic/example/product-app1@1.0.0"]
+
+    def test_auto_product_purl(self, manifest, tmp_path):
+        manifest["purl_namespace"] = "example-corp"
+        out = tmp_path / "out"
+        generate_sboms(manifest, out)
+        prod = package_by_id(
+            load_doc(out, "product-service-1.0.0.spdx.json"),
+            "SPDXRef-Package-product-service",
+        )
+        assert purls_of(prod) == ["pkg:generic/example-corp/product-service@1.0.0"]
+
+    def test_auto_purl_percent_encodes_components(self, manifest, tmp_path):
+        # purl 仕様: namespace / name / version は percent-encode する
+        # (namespace 内の "/" はセグメント区切りとして残す)
+        manifest["purl_namespace"] = "Example Corp/apps"
+        self.product(manifest, "product-service")["version"] = "1.0+build 5"
+        out = tmp_path / "out"
+        generate_sboms(manifest, out)
+        prod = package_by_id(
+            load_doc(out, "product-service-1.0+build 5.spdx.json"),
+            "SPDXRef-Package-product-service",
+        )
+        assert purls_of(prod) == [
+            "pkg:generic/Example%20Corp/apps/product-service@1.0%2Bbuild%205"
+        ]
+
+    def test_auto_purl_omits_empty_version(self, manifest, tmp_path):
+        manifest["purl_namespace"] = "example-corp"
+        self.target(manifest, "service")["version"] = ""
+        out = tmp_path / "out"
+        generate_sboms(manifest, out)
+        pkg = package_by_id(load_doc(out, "service-.spdx.json"), "SPDXRef-Package-service")
+        assert purls_of(pkg) == ["pkg:generic/example-corp/service"]
+
+    def test_invalid_explicit_purl_is_rejected(self, manifest, tmp_path):
+        self.target(manifest, "app1")["purl"] = "generic/example/app1"
+        with pytest.raises(ValueError, match="purl"):
+            generate_sboms(manifest, tmp_path / "out")
+
+    def test_invalid_product_purl_is_rejected(self, manifest, tmp_path):
+        self.product(manifest, "product-app1")["purl"] = "pkg:/missing-type"
+        with pytest.raises(ValueError, match="purl"):
+            generate_sboms(manifest, tmp_path / "out")
+
+    def test_purl_in_tag_value(self, manifest, tmp_path):
+        manifest["purl_namespace"] = "example-corp"
+        out = tmp_path / "out"
+        generate_sboms(manifest, out)
+        app = (out / "app1-1.0.0.spdx").read_text(encoding="utf-8").splitlines()
+        assert "ExternalRef: PACKAGE-MANAGER purl pkg:generic/example-corp/app1@1.0.0" in app
+        prod = (out / "product-app1-1.0.0.spdx").read_text(encoding="utf-8").splitlines()
+        assert (
+            "ExternalRef: PACKAGE-MANAGER purl pkg:generic/example-corp/product-app1@1.0.0"
+            in prod
+        )
+
+    def test_purl_documents_are_valid_spdx(self, manifest, tmp_path):
+        from spdx_tools.spdx.parser.parse_anything import parse_file
+        from spdx_tools.spdx.validation.document_validator import (
+            validate_full_spdx_document,
+        )
+
+        manifest["purl_namespace"] = "example-corp"
+        self.target(manifest, "app2")["purl"] = "pkg:generic/example/app2@2.0.0?arch=x64"
+        out = tmp_path / "out"
+        generate_sboms(manifest, out)
+        doc_files = sorted(out.glob("*.spdx.json")) + sorted(out.glob("*.spdx"))
+        assert doc_files
+        for doc_file in doc_files:
+            messages = validate_full_spdx_document(parse_file(str(doc_file)))
+            assert messages == [], f"{doc_file.name}: {[str(m) for m in messages]}"
+
+
 class TestSbomMetadata:
     """2026年版SBOM最小要素: SBOM生成コンテキストと SBOM バージョン。
 
