@@ -282,7 +282,8 @@ class TestCollisions:
         def edit(doc):
             package_by_id(doc, "SPDXRef-Package-SQLite")["versionInfo"] = "3.0.0"
 
-        for name in ("app1-1.0.0.spdx.json", "gui1lib-2.0.1.spdx.json"):
+        # 先に取り込まれる app1 側と異なる版が 2 回現れる
+        for name in ("corelib-1.2.0.spdx.json", "gui1lib-2.0.1.spdx.json"):
             edit_doc(out_dir, name, edit)
         rehash_sboms(out_dir, artifact_dir)
         merge_sboms(out_dir, merged_dir)
