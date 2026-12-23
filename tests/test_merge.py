@@ -272,6 +272,24 @@ class TestCollisions:
             "SPDXRef-Package-app1": "3.0.0", "SPDXRef-Package-corelib": "3.53.3",
         }
 
+    def test_renamed_package_is_shared_when_identical(
+        self, manifest, out_dir, merged_dir, artifact_dir  # noqa: F811
+    ):
+        for name in ("app1", "gui1lib"):
+            target_of(manifest, name)["links"].append("sqlite")
+        generate_sboms(manifest, out_dir)
+
+        def edit(doc):
+            package_by_id(doc, "SPDXRef-Package-SQLite")["versionInfo"] = "3.0.0"
+
+        for name in ("app1-1.0.0.spdx.json", "gui1lib-2.0.1.spdx.json"):
+            edit_doc(out_dir, name, edit)
+        rehash_sboms(out_dir, artifact_dir)
+        merge_sboms(out_dir, merged_dir)
+        doc = load_doc(merged_dir, f"{APP1}.spdx.json")
+        assert_references_resolve(doc)
+        assert names_of(doc).count("SQLite") == 2
+
     def test_product_named_like_its_artifact(self, manifest, merge):  # noqa: F811
         manifest["products"] = [
             {"name": "app1", "version": "9.0.0", "root_targets": ["app1"]}
