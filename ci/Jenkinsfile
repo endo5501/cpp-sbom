@@ -145,10 +145,23 @@ pipeline {
 //             }
 //         }
 //
+//         stage('Merge SBOM per product') {
+//             steps {
+//                 // 製品ごとに 1 ファイルへまとめる (必ず rehash の後)。
+//                 // Qt・受領 SBOM への参照は残るため、配布時はそれらも同梱する。
+//                 bat 'python scripts\\merge_sbom.py --sbom-dir build\\sbom --out-dir build\\sbom-merged'
+//                 bat '''
+//                     for %%f in (build\\sbom-merged\\*.spdx.json build\\sbom-merged\\*.spdx) do (
+//                         uv run pyspdxtools -i "%%f" || exit /b 1
+//                     )
+//                 '''
+//             }
+//         }
+//
 //         stage('Archive final SBOM') {
 //             steps {
 //                 // 出荷用に両形式をアーカイブする
-//                 archiveArtifacts artifacts: 'build/sbom/*.spdx.json, build/sbom/*.spdx',
+//                 archiveArtifacts artifacts: 'build/sbom/*.spdx.json, build/sbom/*.spdx, build/sbom-merged/*',
 //                                  fingerprint: true
 //             }
 //         }

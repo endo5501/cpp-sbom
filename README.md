@@ -297,6 +297,29 @@ SHA1 を引き継ぐ。)
 > 検証と一致しない。SPDX の標準 checksum フィールドには使わず、署名後の実ファイル
 > ハッシュを記録する方針とする。
 
+### 製品ごとに 1 ファイルへマージする(任意)
+
+`build/sbom/` の製品 SBOM とリポジトリ SBOM を、製品ごとに 1 ドキュメントへまとめる:
+
+```bat
+python scripts\merge_sbom.py --sbom-dir build\sbom --out-dir build\sbom-merged
+:: 製品を絞る場合 (複数指定可): --product product-app1
+:: → build\sbom-merged\product-app1-1.0.0-merged.spdx{,.json} など
+```
+
+- 取り込むのは本ツールが生成した SBOM だけ。**Qt・受領 SBOM への
+  `ExternalDocumentRef` は残る**ので、配布時はそれらの SBOM も同梱するか入手手段を
+  保証すること(残った参照先は実行時に表示される)
+- 製品から Relationship で辿れるパッケージだけを含む。同じリポジトリの成果物でも
+  製品と無関係なら入らない
+- 複数のドキュメントに埋め込まれた同一パッケージ(SQLite 等)は 1 つにまとめる。
+  SPDXID が同じで内容が異なる場合は `-2` などの連番を付けて両方残す
+- 記録された SHA1 と実ファイルが合わない場合(新旧の混在)はエラーになり、何も
+  書き出さない
+- **コード署名する場合は rehash の後に実行する。** 再度 rehash したらマージもやり直す
+- 出力先は `build/sbom` と別にする(同じ場所はエラー)。マージ結果も `pyspdxtools` と
+  `verify_sbom.py --sbom-dir build/sbom-merged` で検証できる
+
 ### 検証
 
 ```bash
@@ -309,7 +332,7 @@ python scripts/verify_sbom.py --manifest build/sbom_manifest.json --sbom-dir bui
 ```
 
 CI は [ci/Jenkinsfile](ci/Jenkinsfile) 参照(ビルドサーバ: configure → build → sbom → 受け渡し /
-署名サーバ: sign → rehash → validate → archive)。
+署名サーバ: sign → rehash → validate → merge → archive)。
 
 ## 構成
 
@@ -319,6 +342,7 @@ scripts/sbomgen/         SPDX 2.3 生成器 + タグバリュー直列化 + 再�
                          (Python 標準ライブラリのみ)
 scripts/generate_sbom.py `ninja sbom` から呼ばれる生成 CLI (ビルドサーバ)
 scripts/rehash_sbom.py   署名後のハッシュ更新 CLI (署名サーバ)
+scripts/merge_sbom.py    製品ごとに 1 ファイルへまとめるマージ CLI
 scripts/verify_sbom.py   相互参照整合性の検証 CLI
 tests/                   pytest (実機 Qt インストールへの統合テスト含む)
 corelib, gui1lib, ...    「別リポジトリ」を模したサンプルプロジェクト群
