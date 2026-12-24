@@ -311,6 +311,15 @@ class _DocBuilder:
             self.relationships.append(relationship)
 
     def add_external_ref(self, doc_ref_id: str, namespace: str, sha1: str) -> None:
+        existing = self.external_refs.get(doc_ref_id)
+        if existing and existing["spdxDocument"] != namespace:
+            # 黙って片方を捨てると、別ドキュメントへの参照にすり替わる
+            raise ValueError(
+                f"{doc_ref_id} is ambiguous in {self.name}: it refers to both "
+                f"{existing['spdxDocument']} and {namespace} (if these are the "
+                f"JSON and tag:value files of one received SBOM, their "
+                f"documentNamespace must match; otherwise declare only one)"
+            )
         self.external_refs.setdefault(
             doc_ref_id,
             {
