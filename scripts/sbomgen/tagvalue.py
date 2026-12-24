@@ -11,8 +11,7 @@ retarget_external_refs で参照先の .spdx のハッシュに差し替えて�
 
 タグ順序は SPDX 公式ツール (spdx-tools) のタグバリューライタに合わせる。
 
-逆方向 (loads_tag_value) は、受領 SBOM がタグバリュー形式でのみ提供された
-場合に使う。参照を張るのに必要な最小限 (DocumentNamespace / Package の
+逆方向 (loads_tag_value) は、タグバリュー形式の受領 SBOM を読むのに使う。参照を張るのに必要な最小限 (DocumentNamespace / Package の
 名前と SPDXID / Relationship) だけを JSON と同じ dict 表現へ読み込む。
 
 本モジュールは標準ライブラリのみで動作する。
@@ -30,8 +29,7 @@ _CATEGORY_TAG = str.maketrans({"_": "-"})
 def retarget_external_refs(doc: dict, sha1_by_namespace: dict[str, str]) -> dict:
     """externalDocumentRefs の SHA1 を DocumentNamespace 単位で差し替えたコピーを返す。
 
-    sha1_by_namespace に無い参照先 (Qt 同梱 SBOM・受領 SBOM など、1 形式しか
-    存在しないドキュメント) はそのまま。元の doc は変更しない。
+    sha1_by_namespace に無い参照先はそのまま。元の doc は変更しない。
     """
     refs = doc.get("externalDocumentRefs")
     if not refs or not sha1_by_namespace:

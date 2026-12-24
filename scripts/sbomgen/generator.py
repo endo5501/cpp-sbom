@@ -21,8 +21,8 @@
 ExternalDocumentRef の SHA1 は参照先ドキュメントファイルそのものに対して
 計算する。SHA1 連鎖は形式ごとに自己完結させる: JSON 版は参照先の .spdx.json、
 タグバリュー版は参照先の .spdx を指す。自リポジトリのドキュメントと Qt 同梱
-SBOM はどちらも両形式あるためこれが効く。受領 SBOM は受領した 1 ファイル
-(JSON でもタグバリューでも) しか存在しないので両形式で同じ SHA1 になる。
+SBOM はどちらも両形式あるためこれが効く。受領 SBOM も両形式を受領していれば
+同様で、片方だけなら両形式から同じファイル (= 同じ SHA1) を参照する。
 リポジトリ間参照があるため、依存されるリポジトリから先に生成する。
 """
 
@@ -163,54 +163,114 @@ def dumps_spdx(doc: dict) -> str:
     return json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
 
 
-def _load_spdx_document(path: Path) -> dict:
-    """SPDX ドキュメントを JSON / タグバリューのどちらでも dict として読む。
+def _load_spdx_document(path: Path) -> tuple[dict, bool]:
+    """SPDX ドキュメントを JSON / タグバリューのどちらでも (dict, JSON か) で読む。
 
     形式は拡張子ではなく中身で判別する (受領 SBOM のファイル名は相手の
     都合で決まり、.spdx が JSON だったりその逆だったりするため)。
     """
     text = path.read_text(encoding="utf-8", errors="replace").lstrip("﻿")
     if text.lstrip().startswith("{"):
-        return json.loads(text)
-    return loads_tag_value(text)
+        return json.loads(text), True
+    return loads_tag_value(text), False
+
+
+class _ReceivedFile:
+    """受領した SPDX 2.3 ドキュメントのファイル 1 つ (JSON またはタグバリュー)"""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.doc, self.is_json = _load_spdx_document(path)
+        self.namespace: str = self.doc["documentNamespace"]
+        self.sha1 = _sha1(path)
+        self.root_package_ids = self._find_root_packages()
+
+    def _find_root_packages(self) -> list[str]:
+        described = self.doc.get("documentDescribes") or [
+            rel["relatedSpdxElement"]
+            for rel in self.doc.get("relationships", [])
+            if rel.get("relationshipType") == "DESCRIBES"
+            and rel.get("spdxElementId") == "SPDXRef-DOCUMENT"
+        ]
+        if described:
+            return described
+        packages = self.doc.get("packages", [])
+        if packages:
+            return [packages[0]["SPDXID"]]
+        raise ValueError(f"received SBOM has no packages: {self.doc.get('name')}")
 
 
 class _ReceivedSbom:
     """受領した SPDX 2.3 ドキュメント (vendorlib 等)。
 
-    JSON (.spdx.json) とタグバリュー (.spdx) のどちらの形式でも受け取れる。
-    受領するのは 1 ファイルだけなので、自分たちの JSON / タグバリュー
-    どちらのドキュメントからも同じファイル (= 同じ SHA1) を参照する。
+    JSON とタグバリューの両方を受領した場合は、自分たちの JSON 版から受領
+    JSON を、タグバリュー版から受領タグバリューを参照する。片方しか無ければ
+    両形式から同じファイル (= 同じ SHA1) を参照する。
     """
 
-    def __init__(self, path: Path):
-        self.path = path
-        doc = _load_spdx_document(path)
-        self.namespace: str = doc["documentNamespace"]
-        self.sha1: str = _sha1(path)
-        self.root_package_id: str = self._find_root_package(doc)
+    def __init__(self, files: list[_ReceivedFile]):
+        """files は DocumentNamespace が同じファイル群"""
+        json_file = self._pick([f for f in files if f.is_json])
+        tagvalue_file = self._pick([f for f in files if not f.is_json])
+        primary = json_file or tagvalue_file
+        self.namespace = primary.namespace
+        self.sha1_json = primary.sha1
+        self.sha1_tagvalue = (tagvalue_file or primary).sha1
+        self.root_package_id = primary.root_package_ids[0]
+        # Relationship は両形式で共通なので、ルートの SPDXID が一致している必要がある
+        if tagvalue_file and self.root_package_id not in tagvalue_file.root_package_ids:
+            raise ValueError(
+                f"received SBOMs disagree on the root package: "
+                f"{primary.path} describes {self.root_package_id}, but "
+                f"{tagvalue_file.path} describes "
+                f"{', '.join(tagvalue_file.root_package_ids)}"
+            )
         root_name = next(
-            (p["name"] for p in doc.get("packages", [])
+            (p["name"] for p in primary.doc.get("packages", [])
              if p["SPDXID"] == self.root_package_id),
-            path.stem,
+            primary.path.stem,
         )
         self.doc_ref_id = f"DocumentRef-{_sanitize_id(root_name)}"
 
     @staticmethod
-    def _find_root_package(doc: dict) -> str:
-        described = doc.get("documentDescribes")
-        if described:
-            return described[0]
-        for rel in doc.get("relationships", []):
-            if (
-                rel.get("relationshipType") == "DESCRIBES"
-                and rel.get("spdxElementId") == "SPDXRef-DOCUMENT"
-            ):
-                return rel["relatedSpdxElement"]
-        packages = doc.get("packages", [])
-        if packages:
-            return packages[0]["SPDXID"]
-        raise ValueError(f"received SBOM has no packages: {doc.get('name')}")
+    def _pick(files: list[_ReceivedFile]) -> _ReceivedFile | None:
+        """同じ形式のファイルから 1 つを選ぶ (内容が異なるものがあればエラー)"""
+        for other in files[1:]:
+            if other.sha1 != files[0].sha1:
+                raise ValueError(
+                    f"different received SBOMs of the same format share "
+                    f"documentNamespace {other.namespace}: "
+                    f"{files[0].path}, {other.path}"
+                )
+        return files[0] if files else None
+
+
+def _load_received_sboms(externals: dict[str, dict]) -> dict[str, _ReceivedSbom]:
+    """manifest の externals を {名前: 受領 SBOM} に読み込む。
+
+    spdx_document はパス 1 つ、または同じドキュメントの JSON 版とタグバリュー版を
+    並べたリスト。別々の名前で宣言されていても DocumentNamespace が同じなら
+    1 つの受領 SBOM として扱う。
+    """
+    namespace_of: dict[str, str] = {}
+    files_by_ns: dict[str, list[_ReceivedFile]] = {}
+    for name, info in externals.items():
+        paths = info["spdx_document"]
+        if isinstance(paths, str):
+            paths = [paths]
+        if not paths:
+            raise ValueError(f"no SPDX document given for received SBOM '{name}'")
+        files = [_ReceivedFile(Path(p)) for p in paths]
+        if len({f.namespace for f in files}) > 1:
+            details = "\n".join(f"  {f.path}: {f.namespace}" for f in files)
+            raise ValueError(
+                f"received SBOMs of '{name}' are not the same document "
+                f"(documentNamespace differs):\n{details}"
+            )
+        namespace_of[name] = files[0].namespace
+        files_by_ns.setdefault(files[0].namespace, []).extend(files)
+    sboms = {ns: _ReceivedSbom(files) for ns, files in files_by_ns.items()}
+    return {name: sboms[ns] for name, ns in namespace_of.items()}
 
 
 class _DocBuilder:
@@ -335,10 +395,7 @@ class _Generator:
         )
 
         self.targets: dict[str, dict] = {t["name"]: t for t in manifest["targets"]}
-        self.received: dict[str, _ReceivedSbom] = {
-            name: _ReceivedSbom(Path(info["spdx_document"]))
-            for name, info in manifest.get("externals", {}).items()
-        }
+        self.received = _load_received_sboms(manifest.get("externals", {}))
 
         # リポジトリ -> 成果物ターゲット群
         self.repo_targets: dict[str, list[dict]] = {}
@@ -455,6 +512,14 @@ class _Generator:
             pkg["externalRefs"] = [_purl_external_ref(purl)]
         return pkg
 
+    def _add_received_ref(self, doc: _DocBuilder, received: _ReceivedSbom) -> str:
+        """受領 SBOM への ExternalDocumentRef を加え、ルートパッケージの参照を返す"""
+        doc.add_external_ref(
+            received.doc_ref_id, received.namespace, received.sha1_json
+        )
+        self.tagvalue_sha1_by_ns[received.namespace] = received.sha1_tagvalue
+        return f"{received.doc_ref_id}:{received.root_package_id}"
+
     def _add_link(
         self, doc: _DocBuilder, from_pkg_id: str, link: str, repo: str,
         visited_static: set[str],
@@ -476,11 +541,10 @@ class _Generator:
         # 2) 受領 SBOM 付きバイナリ (vendorlib)
         received = self.received.get(link)
         if received is not None:
-            doc.add_external_ref(received.doc_ref_id, received.namespace, received.sha1)
             doc.add_relationship(
                 from_pkg_id,
                 "DYNAMIC_LINK",
-                f"{received.doc_ref_id}:{received.root_package_id}",
+                self._add_received_ref(doc, received),
             )
             return
 
@@ -537,11 +601,10 @@ class _Generator:
         """
         received = self.received.get(name)
         if received is not None:
-            doc.add_external_ref(received.doc_ref_id, received.namespace, received.sha1)
             doc.add_relationship(
                 from_pkg_id,
                 "DYNAMIC_LINK",
-                f"{received.doc_ref_id}:{received.root_package_id}",
+                self._add_received_ref(doc, received),
                 comment=RUNTIME_LOAD_COMMENT,
             )
             return
@@ -700,12 +763,10 @@ class _Generator:
                 f"{doc_ref}:{_package_id(target['name'])}",
             )
         for link_name in received_names:
-            r = self.received[link_name]
-            doc.add_external_ref(r.doc_ref_id, r.namespace, r.sha1)
             doc.add_relationship(
                 product_pkg_id,
                 _product_relationship(link_name, roots),
-                f"{r.doc_ref_id}:{r.root_package_id}",
+                self._add_received_ref(doc, self.received[link_name]),
             )
 
         self._embed_referenced_license_defs(doc)
