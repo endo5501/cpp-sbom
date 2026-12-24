@@ -204,6 +204,20 @@ class TestExternalReferences:
         _, sha1 = tag_value_external_refs(merged_dir / f"{APP1}.spdx")["DocumentRef-qtbase"]
         assert sha1 == sha1_of(qt_sbom_dir / "qtbase-6.11.1.spdx")
 
+    def test_received_pair_sha1_matches_each_format(
+        self, manifest, merge, merged_dir,  # noqa: F811
+        vendor_sbom_file, vendor_sbom_tagvalue_file,
+    ):
+        manifest["externals"]["Vendorlib::vendorlib"] = {
+            "spdx_document": [str(vendor_sbom_file), str(vendor_sbom_tagvalue_file)]
+        }
+        ref = external_refs_of(merge())["DocumentRef-vendorlib"]
+        assert ref["checksum"]["checksumValue"] == sha1_of(vendor_sbom_file)
+        _, sha1 = tag_value_external_refs(merged_dir / f"{APP1}.spdx")[
+            "DocumentRef-vendorlib"
+        ]
+        assert sha1 == sha1_of(vendor_sbom_tagvalue_file)
+
     def test_same_ref_id_for_different_documents(
         self, manifest, out_dir, merged_dir, artifact_dir  # noqa: F811
     ):

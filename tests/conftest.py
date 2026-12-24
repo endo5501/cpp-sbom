@@ -28,6 +28,12 @@ def vendor_sbom_file() -> Path:
 
 
 @pytest.fixture
+def vendor_sbom_tagvalue_file() -> Path:
+    # vendor_sbom_file と同じドキュメントのタグバリュー版 (両形式を受領した場合)
+    return FIXTURES / "vendorlib-1.2.3.spdx"
+
+
+@pytest.fixture
 def dynlib_sbom_file() -> Path:
     # LoadLibrary で実行時ロードされる受領ライブラリ (lib 無し・リンクしない) の SBOM
     return FIXTURES / "dynlib-0.5.0.spdx.json"

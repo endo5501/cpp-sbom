@@ -1,0 +1,30 @@
+## Document Information
+SPDXVersion: SPDX-2.3
+DataLicense: CC0-1.0
+SPDXID: SPDXRef-DOCUMENT
+DocumentName: vendorlib-1.2.3
+DocumentNamespace: https://vendor.example.org/spdxdocs/vendorlib-1.2.3-11111111-2222-3333-4444-555555555555
+
+## Creation Information
+Creator: Organization: Vendor Example Org
+Creator: Tool: vendor-sbom-generator-1.0
+Created: 2026-06-01T00:00:00Z
+
+## Package Information
+PackageName: vendorlib
+SPDXID: SPDXRef-Package-vendorlib
+PackageVersion: 1.2.3
+PackageSupplier: Organization: Vendor Example Org
+PackageDownloadLocation: NOASSERTION
+FilesAnalyzed: false
+PackageLicenseConcluded: LicenseRef-Vendor-Proprietary
+PackageLicenseDeclared: LicenseRef-Vendor-Proprietary
+PackageCopyrightText: Copyright (c) 2026 Vendor Example Org
+
+## License Information
+
+LicenseID: LicenseRef-Vendor-Proprietary
+ExtractedText: Proprietary license of Vendor Example Org. Redistribution prohibited.
+
+## Relationships
+Relationship: SPDXRef-DOCUMENT DESCRIBES SPDXRef-Package-vendorlib

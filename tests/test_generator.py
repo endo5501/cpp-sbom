@@ -1224,6 +1224,182 @@ class TestVerifyCoversBothFormats:
         assert self.verifier(manifest, generated).run() == 1
 
 
+def received_sha1s(out_dir: Path, doc_name: str, ref_id: str) -> tuple[str, str]:
+    """(JSON 版, タグバリュー版) が記録している参照先 ref_id の SHA1"""
+    json_refs = external_refs_of(load_doc(out_dir, f"{doc_name}.spdx.json"))
+    tv_refs = tag_value_external_refs(out_dir / f"{doc_name}.spdx")
+    assert json_refs[ref_id]["spdxDocument"] == tv_refs[ref_id][0]
+    return json_refs[ref_id]["checksum"]["checksumValue"], tv_refs[ref_id][1]
+
+
+class TestReceivedInBothFormats:
+    """受領 SBOM が JSON / タグバリューの両形式で提供された場合、JSON 版は受領
+    JSON を、タグバリュー版は受領タグバリューを参照する。"""
+
+    VENDOR = "Vendorlib::vendorlib"
+
+    @pytest.fixture
+    def pair(self, tmp_path, vendor_sbom_file, vendor_sbom_tagvalue_file):
+        """改変できる受領ファイルの組 (JSON, タグバリュー)"""
+        received = tmp_path / "received"
+        received.mkdir()
+        paths = []
+        for source in (vendor_sbom_file, vendor_sbom_tagvalue_file):
+            path = received / source.name
+            path.write_bytes(source.read_bytes())
+            paths.append(path)
+        return tuple(paths)
+
+    @pytest.fixture
+    def pair_sha1(self, pair):
+        return sha1_of(pair[0]), sha1_of(pair[1])
+
+    def declare(self, manifest, *paths):
+        manifest["externals"][self.VENDOR] = {"spdx_document": [str(p) for p in paths]}
+
+    def edit(self, path, old, new):
+        text = path.read_text(encoding="utf-8")
+        assert old in text
+        path.write_text(text.replace(old, new), encoding="utf-8")
+
+    @pytest.mark.parametrize("doc_name", ["app1-1.0.0", "product-app1-1.0.0"])
+    def test_each_format_references_its_counterpart(
+        self, manifest, out_dir, pair, pair_sha1, doc_name
+    ):
+        self.declare(manifest, *pair)
+        generate_sboms(manifest, out_dir)
+        assert pair_sha1[0] != pair_sha1[1]
+        assert received_sha1s(out_dir, doc_name, "DocumentRef-vendorlib") == pair_sha1
+
+    def test_runtime_dependency(self, manifest, out_dir, pair, pair_sha1):
+        app1 = next(t for t in manifest["targets"] if t["name"] == "app1")
+        app1["links"].remove(self.VENDOR)
+        app1["runtime_deps"] = [self.VENDOR]
+        self.declare(manifest, *pair)
+        generate_sboms(manifest, out_dir)
+        assert (
+            received_sha1s(out_dir, "app1-1.0.0", "DocumentRef-vendorlib") == pair_sha1
+        )
+
+    def test_declaration_order_does_not_matter(
+        self, manifest, out_dir, pair, pair_sha1
+    ):
+        self.declare(manifest, *reversed(pair))
+        generate_sboms(manifest, out_dir)
+        assert (
+            received_sha1s(out_dir, "app1-1.0.0", "DocumentRef-vendorlib") == pair_sha1
+        )
+
+    def test_format_is_detected_from_content(self, manifest, out_dir, pair, pair_sha1):
+        json_file = pair[0].rename(pair[0].with_name("a.txt"))
+        tagvalue_file = pair[1].rename(pair[1].with_name("b.spdx.json"))
+        self.declare(manifest, tagvalue_file, json_file)
+        generate_sboms(manifest, out_dir)
+        assert (
+            received_sha1s(out_dir, "app1-1.0.0", "DocumentRef-vendorlib") == pair_sha1
+        )
+
+    @pytest.mark.parametrize("json_first", [True, False])
+    def test_separate_externals_of_same_document_are_paired(
+        self, manifest, out_dir, pair, pair_sha1, json_first
+    ):
+        # sbom_add_runtime_dependency(SPDX_DOCUMENTS a.spdx.json a.spdx) の形
+        app1 = next(t for t in manifest["targets"] if t["name"] == "app1")
+        app1["links"].remove(self.VENDOR)
+        first, second = pair if json_first else reversed(pair)
+        app1["runtime_deps"] = ["first", "second"]
+        del manifest["externals"][self.VENDOR]
+        app2 = next(t for t in manifest["targets"] if t["name"] == "app2")
+        app2["links"].remove(self.VENDOR)
+        manifest["externals"]["first"] = {"spdx_document": str(first)}
+        manifest["externals"]["second"] = {"spdx_document": str(second)}
+        generate_sboms(manifest, out_dir)
+        assert (
+            received_sha1s(out_dir, "app1-1.0.0", "DocumentRef-vendorlib") == pair_sha1
+        )
+        links = relationships_of(
+            load_doc(out_dir, "app1-1.0.0.spdx.json"), "DYNAMIC_LINK"
+        )
+        target = "DocumentRef-vendorlib:SPDXRef-Package-vendorlib"
+        assert [b for _, b in links].count(target) == 1
+
+    @pytest.mark.parametrize("index", [0, 1])
+    def test_single_file_in_list_is_used_by_both_formats(
+        self, manifest, out_dir, pair, pair_sha1, index
+    ):
+        self.declare(manifest, pair[index])
+        generate_sboms(manifest, out_dir)
+        assert received_sha1s(out_dir, "app1-1.0.0", "DocumentRef-vendorlib") == (
+            pair_sha1[index],
+            pair_sha1[index],
+        )
+
+    def test_namespace_mismatch_is_an_error(self, manifest, out_dir, pair):
+        self.edit(pair[1], "11111111-2222", "99999999-2222")
+        self.declare(manifest, *pair)
+        with pytest.raises(ValueError, match="(?s)documentNamespace.*99999999-2222"):
+            generate_sboms(manifest, out_dir)
+
+    def test_root_package_mismatch_is_an_error(self, manifest, out_dir, pair):
+        self.edit(pair[1], "SPDXRef-Package-vendorlib", "SPDXRef-Package-other")
+        self.declare(manifest, *pair)
+        with pytest.raises(ValueError, match="root package.*SPDXRef-Package-vendorlib"):
+            generate_sboms(manifest, out_dir)
+
+    def test_order_of_multiple_roots_may_differ(
+        self, manifest, out_dir, pair
+    ):
+        doc = json.loads(pair[0].read_text(encoding="utf-8"))
+        extra = "SPDXRef-Package-extra"
+        doc["packages"].append({**doc["packages"][0], "name": "extra", "SPDXID": extra})
+        doc["documentDescribes"].append(extra)
+        pair[0].write_text(json.dumps(doc), encoding="utf-8")
+        describes = "Relationship: SPDXRef-DOCUMENT DESCRIBES "
+        self.edit(pair[1], describes, f"{describes}{extra}\n{describes}")
+        self.declare(manifest, *pair)
+        generate_sboms(manifest, out_dir)
+        links = relationships_of(
+            load_doc(out_dir, "app1-1.0.0.spdx.json"), "DYNAMIC_LINK"
+        )
+        assert (
+            "SPDXRef-Package-app1",
+            "DocumentRef-vendorlib:SPDXRef-Package-vendorlib",
+        ) in links
+
+    @pytest.mark.parametrize("index", [0, 1])
+    def test_two_different_files_of_same_format_is_an_error(
+        self, manifest, out_dir, pair, index
+    ):
+        other = pair[index].with_name("other-revision")
+        other.write_bytes(pair[index].read_bytes() + b"\n")
+        self.declare(manifest, pair[index], other)
+        with pytest.raises(ValueError, match="same format.*other-revision"):
+            generate_sboms(manifest, out_dir)
+
+    def test_verify_checks_both_received_files(self, manifest, out_dir, pair):
+        self.declare(manifest, *pair)
+        generate_sboms(manifest, out_dir)
+        verifier = TestVerifyCoversBothFormats().verifier
+        assert verifier(manifest, out_dir).run() == 0
+        for path in pair:
+            original = path.read_bytes()
+            path.write_bytes(original + b"\n")
+            assert verifier(manifest, out_dir).run() == 1
+            path.write_bytes(original)
+
+    @pytest.mark.parametrize("ext", [".spdx.json", ".spdx"])
+    def test_documents_are_valid_spdx(self, manifest, out_dir, pair, ext):
+        from spdx_tools.spdx.parser.parse_anything import parse_file
+        from spdx_tools.spdx.validation.document_validator import (
+            validate_full_spdx_document,
+        )
+
+        self.declare(manifest, *pair)
+        generate_sboms(manifest, out_dir)
+        for path in [*pair, out_dir / f"app1-1.0.0{ext}"]:
+            assert validate_full_spdx_document(parse_file(str(path))) == []
+
+
 class TestSpdxValidity:
     def test_all_generated_documents_are_valid_spdx_2_3(self, generated):
         # SPDX 公式ツール (spdx-tools) によるパース + バリデーション

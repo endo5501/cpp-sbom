@@ -238,6 +238,25 @@ class TestTagValueRehash:
         assert after["DocumentRef-qtbase"] == before["DocumentRef-qtbase"]
         assert after["DocumentRef-vendorlib"] == before["DocumentRef-vendorlib"]
 
+    def test_received_pair_keeps_sha1_of_each_format(
+        self, manifest, out_dir, artifact_dir,  # noqa: F811
+        vendor_sbom_file, vendor_sbom_tagvalue_file,
+    ):
+        manifest["externals"]["Vendorlib::vendorlib"] = {
+            "spdx_document": [str(vendor_sbom_file), str(vendor_sbom_tagvalue_file)]
+        }
+        generate_sboms(manifest, out_dir)
+        sign_all_binaries(artifact_dir)
+        rehash_sboms(out_dir, artifact_dir)
+        ref = external_refs_of(load_doc(out_dir, "app1-1.0.0.spdx.json"))[
+            "DocumentRef-vendorlib"
+        ]
+        assert ref["checksum"]["checksumValue"] == sha1_of(vendor_sbom_file)
+        _, sha1 = tag_value_external_refs(out_dir / "app1-1.0.0.spdx")[
+            "DocumentRef-vendorlib"
+        ]
+        assert sha1 == sha1_of(vendor_sbom_tagvalue_file)
+
     def test_tag_value_regenerated_when_absent(self, generated, artifact_dir):
         # JSON だけを受け取った場合でもタグバリューを生成する (この場合のみ
         # 非ローカル参照は JSON 版の SHA1 を引き継ぐ)
