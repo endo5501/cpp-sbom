@@ -46,8 +46,15 @@ Qt も各リポジトリ SBOM を `.spdx` / `.spdx.json` の両方で同梱し�
 `DocumentNamespace` と パッケージ SPDXID は両者で一致する(実機 Qt 6.11.1 の
 40 モジュール全てで確認)。したがって Qt 参照も形式を揃える。`.spdx.json` が
 同梱されていない場合や名前空間が一致しない場合はタグバリュー版の SHA1 に
-フォールバックする。受領 SBOM は受領した 1 ファイル (JSON・タグバリューの
-どちらでもよい) しか存在しないので、両形式で同じ SHA1 になる。
+フォールバックする。
+
+受領 SBOM も、JSON とタグバリューの両方を受領していれば形式を揃えて参照する:
+
+| 受領した形式 | `.spdx.json` の参照先 | `.spdx` の参照先 |
+|---|---|---|
+| 両方 (例: vendorlib) | 受領 JSON | 受領タグバリュー |
+| JSON のみ (例: dynlib) | 受領 JSON | 受領 JSON |
+| タグバリューのみ (例: exttool) | 受領タグバリュー | 受領タグバリュー |
 
 Relation の実例(app1-1.0.0.spdx.json、実際の Qt インストールの SPDXID に解決される):
 
@@ -137,6 +144,23 @@ endif()
 示す `documentDescribes` 配列が無いので、`Relationship: SPDXRef-DOCUMENT
 DESCRIBES ...` からルートの SPDXID を解決する。
 
+**両形式を受領した場合**は 2 つのパスを並べる(順不同)。
+`set_target_properties` は「名前 値」の対で引数を読むため、全体を 1 つの引用符で囲む:
+
+```cmake
+set_target_properties(Vendorlib::vendorlib PROPERTIES
+    SBOM_SPDX_DOCUMENT "${_root}/sbom/vendorlib-1.2.3.spdx.json;${_root}/sbom/vendorlib-1.2.3.spdx")
+# または
+sbom_declare_external(Vendorlib::vendorlib
+    SPDX_DOCUMENT "${_root}/sbom/vendorlib-1.2.3.spdx.json" "${_root}/sbom/vendorlib-1.2.3.spdx")
+```
+
+2 つは同じドキュメントの別形式でなければならない。次の場合は SBOM 生成がエラーで
+止まる。受領元に確認するか、片方だけを宣言すること:
+
+- `DocumentNamespace` またはルートパッケージの SPDXID が食い違う
+- 同じ形式で内容の異なるファイルが 2 つある
+
 ### 実行時ロード (LoadLibrary) のライブラリ
 
 リンクせず `LoadLibrary` + `GetProcAddress` で使うライブラリは
@@ -163,6 +187,10 @@ sbom_add_runtime_dependency(app2
 # タグバリューで受領した SBOM もそのまま指定できる
 #   SPDX_DOCUMENTS "${CMAKE_SOURCE_DIR}/extlib/sbom/extlib-3.1.0.spdx"
 ```
+
+`SPDX_DOCUMENTS` には複数のライブラリを並べられるため、JSON 版とタグバリュー版の組は
+`DocumentNamespace` の一致で判定する。名前空間が食い違う 2 ファイルは別々の
+ライブラリとして扱われ、エラーにはならない。
 
 **自前ビルドのライブラリ** — 同じビルドで `sbom_add_target` により登録される
 プラグイン DLL 等を LoadLibrary でロードする場合は、そのターゲットをそのまま
@@ -393,6 +421,8 @@ SBOM 文書自体のデジタル署名は本ツールでは生成しない。SPD
 - リンク方式のカバレッジは「受領者が参照先すべてにアクセスできること」が条件
   (2026年版最小要素)。**配布時は `build/sbom/` 一式に加え、参照している
   Qt 同梱 SBOM・受領 SBOM も同梱するか、入手手段を保証すること。**
+  両形式で受領した SBOM は、渡す形式に対応するファイル(両形式を渡すなら両方)を
+  同梱する。
 
 ## 制約・今後の課題
 

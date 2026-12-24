@@ -13,8 +13,10 @@
 #                                      PURL_NAMESPACE から自動生成)
 #                                      EXE/DLL を SBOM 対象として登録
 #   sbom_describe_package(<tgt> ...)   静的リンクされる OSS のメタデータ宣言
-#   sbom_declare_external(<tgt> SPDX_DOCUMENT <path>)
-#                                      受領バイナリに受領 SBOM を紐付け
+#   sbom_declare_external(<tgt> SPDX_DOCUMENT <path> [<path>])
+#                                      受領バイナリに受領 SBOM を紐付け。
+#                                      JSON 版とタグバリュー版の両方を受領した
+#                                      場合は 2 つ並べる (順不同)
 #                                      (Config.cmake 側で SBOM_SPDX_DOCUMENT
 #                                       プロパティを設定してもよい)
 #   sbom_add_runtime_dependency(<tgt> [TARGETS <tgts...>]
@@ -67,7 +69,7 @@ define_property(GLOBAL PROPERTY SBOM_TARGETS
 define_property(GLOBAL PROPERTY SBOM_PRODUCTS
     BRIEF_DOCS "Product definitions: name|version|root;targets")
 define_property(GLOBAL PROPERTY SBOM_EXTERNALS
-    BRIEF_DOCS "Received-SBOM targets: name|spdx-document-path")
+    BRIEF_DOCS "Received-SBOM targets: name|spdx-document-path[|path]")
 define_property(GLOBAL PROPERTY SBOM_LICENSES
     BRIEF_DOCS "Custom license definition ids (LicenseRef-*)")
 
@@ -87,6 +89,13 @@ function(_sbom_check_purl caller purl)
         message(FATAL_ERROR "${caller}: invalid PURL '${purl}' "
             "(expected pkg:<type>/<namespace>/<name>@<version>)")
     endif()
+endfunction()
+
+# 受領 SBOM のパス (JSON 版とタグバリュー版の 2 つまで) を externals に登録する。
+# リストのまま APPEND すると別要素に分かれるため "|" で連結する。
+function(_sbom_register_external name)
+    list(JOIN ARGN "|" _docs)
+    set_property(GLOBAL APPEND PROPERTY SBOM_EXTERNALS "${name}|${_docs}")
 endfunction()
 
 # EXE/DLL を SBOM 対象として登録する。
@@ -114,8 +123,7 @@ function(sbom_add_target target)
             if(TARGET ${_link})
                 get_target_property(_ext_doc ${_link} SBOM_SPDX_DOCUMENT)
                 if(_ext_doc)
-                    set_property(GLOBAL APPEND PROPERTY SBOM_EXTERNALS
-                        "${_link}|${_ext_doc}")
+                    _sbom_register_external("${_link}" ${_ext_doc})
                 endif()
             endif()
         endforeach()
@@ -147,9 +155,10 @@ endfunction()
 
 # 受領バイナリの IMPORTED ターゲットに受領 SBOM (SPDX 2.x) を紐付ける。
 # SBOM は JSON (.spdx.json) / タグバリュー (.spdx) のどちらの形式でもよい
-# (形式は生成器が中身から判別する)。
+# (形式は生成器が中身から判別する)。同じドキュメントを両形式で受領した場合は
+# 2 つ並べると、生成する SBOM の形式ごとに同じ形式の受領 SBOM を参照する。
 function(sbom_declare_external target)
-    cmake_parse_arguments(PARSE_ARGV 1 ARG "" "SPDX_DOCUMENT" "")
+    cmake_parse_arguments(PARSE_ARGV 1 ARG "" "" "SPDX_DOCUMENT")
     if(NOT ARG_SPDX_DOCUMENT)
         message(FATAL_ERROR "sbom_declare_external: SPDX_DOCUMENT is required")
     endif()
@@ -169,7 +178,9 @@ endfunction()
 #                    参照になる (生成器側で解決)
 #   SPDX_DOCUMENTS 受領 SBOM (SPDX 2.x の JSON / タグバリュー) のパス直接指定
 #                  (ヘッダを target_include_directories で参照するだけで
-#                   ターゲットが存在しない受領形態向け)
+#                  ターゲットが存在しない受領形態向け)。複数のライブラリを
+#                  並べられる。同じドキュメントの JSON 版とタグバリュー版は
+#                  DocumentNamespace の一致で 1 組として扱われる
 # いずれも ExternalDocumentRef + DYNAMIC_LINK
 # (実行時ロードを示す RelationshipComment 付き) になる。
 function(sbom_add_runtime_dependency target)
@@ -190,7 +201,7 @@ function(sbom_add_runtime_dependency target)
         get_target_property(_ext_doc ${_dep} SBOM_SPDX_DOCUMENT)
         if(_ext_doc)
             # 受領ライブラリ: 受領 SBOM を externals として収集
-            set_property(GLOBAL APPEND PROPERTY SBOM_EXTERNALS "${_dep}|${_ext_doc}")
+            _sbom_register_external("${_dep}" ${_ext_doc})
         else()
             # 自前ビルドのターゲットは生成器が manifest の targets から解決する。
             # IMPORTED (受領バイナリ) なのに受領 SBOM が無いのは宣言漏れ。
@@ -212,7 +223,7 @@ function(sbom_add_runtime_dependency target)
         # externals のキーは manifest 内で一意ならよい — ファイル名を使う
         # (SBOM 上の名前は受領 SBOM の documentDescribes から解決される)
         get_filename_component(_name "${_doc}" NAME)
-        set_property(GLOBAL APPEND PROPERTY SBOM_EXTERNALS "${_name}|${_doc}")
+        _sbom_register_external("${_name}" "${_doc}")
         set_property(TARGET ${target} APPEND PROPERTY SBOM_RUNTIME_DEPS "${_name}")
     endforeach()
 endfunction()
@@ -277,8 +288,7 @@ function(sbom_add_product)
             # 自前ビルドの成果物は sbom_add_target 済みなので何もしない。
             get_target_property(_ext_doc ${_root} SBOM_SPDX_DOCUMENT)
             if(_ext_doc)
-                set_property(GLOBAL APPEND PROPERTY SBOM_EXTERNALS
-                    "${_root}|${_ext_doc}")
+                _sbom_register_external("${_root}" ${_ext_doc})
             endif()
         elseif(NOT "${_root}" IN_LIST _external_keys)
             message(FATAL_ERROR
@@ -361,12 +371,12 @@ function(sbom_finalize)
     get_property(_externals GLOBAL PROPERTY SBOM_EXTERNALS)
     foreach(_external IN LISTS _externals)
         string(REPLACE "|" ";" _parts "${_external}")
-        list(GET _parts 0 _ext_name)
-        list(GET _parts 1 _ext_doc)
+        list(POP_FRONT _parts _ext_name)
         if(NOT "${_ext_name}" IN_LIST _seen_externals)
             list(APPEND _seen_externals "${_ext_name}")
+            _sbom_json_string_list(_ext_docs_json ${_parts})
             string(APPEND _external_entries
-                "    \"${_ext_name}\": { \"spdx_document\": \"${_ext_doc}\" },\n")
+                "    \"${_ext_name}\": { \"spdx_document\": [${_ext_docs_json}] },\n")
         endif()
     endforeach()
 
