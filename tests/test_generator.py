@@ -1340,6 +1340,36 @@ class TestReceivedInBothFormats:
         with pytest.raises(ValueError, match="(?s)documentNamespace.*99999999-2222"):
             generate_sboms(manifest, out_dir)
 
+    @pytest.mark.parametrize("json_first", [True, False])
+    def test_namespace_mismatch_in_separate_externals_is_an_error(
+        self, manifest, out_dir, pair, json_first
+    ):
+        # 同じ文書から同名の別ドキュメントを参照すると DocumentRef が衝突する
+        self.edit(pair[1], "11111111-2222", "99999999-2222")
+        app2 = next(t for t in manifest["targets"] if t["name"] == "app2")
+        first, second = pair if json_first else reversed(pair)
+        app2["links"].remove(self.VENDOR)
+        app2["runtime_deps"] = ["first", "second"]
+        manifest["externals"]["first"] = {"spdx_document": str(first)}
+        manifest["externals"]["second"] = {"spdx_document": str(second)}
+        with pytest.raises(ValueError, match="DocumentRef-vendorlib.*app2-2.0.0"):
+            generate_sboms(manifest, out_dir)
+
+    def test_same_named_documents_in_unrelated_products_are_allowed(
+        self, manifest, out_dir, pair
+    ):
+        # app1 と app2 が同名ライブラリの別バージョンを使う構成は正当
+        self.edit(pair[1], "11111111-2222", "99999999-2222")
+        app2 = next(t for t in manifest["targets"] if t["name"] == "app2")
+        app2["links"].remove(self.VENDOR)
+        app2["links"].append("other")
+        manifest["externals"]["other"] = {"spdx_document": str(pair[1])}
+        generate_sboms(manifest, out_dir)
+        assert received_sha1s(out_dir, "app2-2.0.0", "DocumentRef-vendorlib") == (
+            sha1_of(pair[1]),
+            sha1_of(pair[1]),
+        )
+
     def test_root_package_mismatch_is_an_error(self, manifest, out_dir, pair):
         self.edit(pair[1], "SPDXRef-Package-vendorlib", "SPDXRef-Package-other")
         self.declare(manifest, *pair)
